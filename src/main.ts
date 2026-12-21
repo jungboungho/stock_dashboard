@@ -2122,18 +2122,23 @@ function renderHoldings() {
       const accChip = multi ? `<span class="chip">${escapeHtml(excel ? acc : acc ? accountName(acc) : '-')}</span>` : '';
       const grp = groupNameOf(p.key);
       const grpChip = grp && grp !== UNGROUPED ? `<span class="chip">${escapeHtml(grp)}</span>` : '';
-      const chg = p.change != null ? ` <span class="nowrap">오늘 ${signed(p.change, pctSigned(p.change))}</span>` : '';
       const curPrice = p.price != null ? unitPrice(p.price, p.currency) : '-';
+      const hasRate = p.change != null || p.closeChange != null;
+      const rateFmt = (v: number | null | undefined) => (v == null ? '<span class="muted">-</span>' : signed(v, pctSigned(v)));
+      const dailyLine = hasRate
+        ? `<div class="sc-extra"><span class="nowrap">오늘 ${rateFmt(p.change)}</span><span class="sc-dot">·</span><span class="nowrap">종가 ${rateFmt(p.closeChange)}</span></div>`
+        : '';
       return `<div class="stock-card" data-key="${escapeHtml(p.key)}" data-account="${escapeHtml(acc)}" role="button" tabindex="0">
         <div class="sc-left">
           <div class="sc-title-row">
             <span class="sc-name">${escapeHtml(p.name)}</span>
           </div>
-          <div class="sc-meta">${accChip}${grpChip}<span class="nowrap">${number(p.quantity)}주 · ${curPrice}</span>${chg}</div>
+          <div class="sc-meta">${accChip}${grpChip}<span class="nowrap">${number(p.quantity)}주 · ${curPrice}</span></div>
         </div>
         <div class="sc-right">
           <div class="sc-value">${won(p.valueKRW)}</div>
           <div class="sc-sub">${p.price === null ? '-' : `<span class="${tone(profit)}">${wonSigned(profit)} (${pctSigned(rate)})</span>`}</div>
+          ${dailyLine}
         </div>
         ${excel ? `<div class="sc-actions"><button type="button" class="mini danger" data-act="delete-holding" data-account="${escapeHtml(acc)}" data-key="${escapeHtml(p.key)}" aria-label="${escapeHtml(p.name)} 삭제">✕</button></div>` : ''}
       </div>`;
