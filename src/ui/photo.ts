@@ -1,5 +1,5 @@
-import type { PhotoResult, PhotoRow } from '../data/photo';
-import { photoTotal } from '../data/photo';
+import type { OcrPage, PhotoResult, PhotoRow } from '../data/photo';
+import { isNhBalanceScreen, photoTotal } from '../data/photo';
 import { escapeHtml } from '../format';
 
 // ─────────────────────────────────────────────────────────────
@@ -8,20 +8,145 @@ import { escapeHtml } from '../format';
 // 글자 인식 엔진 · 한글 데이터는 처음 한 번 CDN 에서 내려받아 브라우저에 저장된다.
 // ─────────────────────────────────────────────────────────────
 
-type Worker = { recognize(img: File): Promise<{ data: { text: string } }> };
+interface BBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+interface OcrLine {
+  text: string;
+  bbox: BBox;
+  words?: { text: string; bbox: BBox }[];
+}
+type Rect = { left: number; top: number; width: number; height: number };
+type Worker = { recognize(img: File | HTMLCanvasElement, opts?: { rectangle?: Rect }): Promise<{ data: { text: string; lines?: OcrLine[] } }> };
 let workerPromise: Promise<Worker> | null = null;
 
-export async function recognizeImages(files: File[], onProgress: (msg: string) => void): Promise<string[]> {
+async function imageSize(file: File): Promise<{ width: number; height: number } | null> {
+  if (typeof createImageBitmap !== 'function') return null;
+  try {
+    const bmp = await createImageBitmap(file);
+    const size = { width: bmp.width, height: bmp.height };
+    bmp.close();
+    return size;
+  } catch {
+    return null;
+  }
+}
+
+/** 연한 회색 글자([100세 연금저축펀드] 등)도 또렷하게 읽히도록 계좌 박스 영역만 2배 확대해 흑백 대비를 높인다 */
+async function cropHighContrast(file: File, rect: Rect): Promise<HTMLCanvasElement | null> {
+  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') return null;
+  try {
+    const bmp = await createImageBitmap(file, rect.left, rect.top, rect.width, rect.height);
+    const scale = 2;
+    const canvas = document.createElement('canvas');
+    canvas.width = rect.width * scale;
+    canvas.height = rect.height * scale;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      bmp.close();
+      return null;
+    }
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close();
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+      const v = lum < 215 ? 0 : 255;
+      d[i] = d[i + 1] = d[i + 2] = v;
+      d[i + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    return canvas;
+  } catch {
+    return null;
+  }
+}
+
+/** NH 나무 '주식 잔고 · 손익' 표의 계좌 박스 · 종목명 열 · 숫자 열 영역 계산 */
+export function nhTableRects(lines: OcrLine[], imgW: number, imgH: number): { account: Rect | null; names: Rect; nums: Rect } | null {
+  const hdr =
+    lines.find((l) => /현재가/.test(l.text) || (/구분/.test(l.text) && /수익률/.test(l.text))) ??
+    lines.find((l) => /잔고수량/.test(l.text) && /매입가/.test(l.text));
+  if (!hdr) return null;
+  const top = Math.min(imgH - 20, Math.max(0, Math.round(hdr.bbox.y1) + 6));
+  const foot = lines.find((l) => l.bbox.y0 > top + 20 && /변동여부|23:00|순자산액|국내주식|해외주식|관심\s*그룹/.test(l.text));
+  const bottom = Math.min(imgH, Math.max(top + 20, foot ? Math.round(foot.bbox.y0) - 6 : imgH));
+  if (bottom - top < 30) return null;
+
+  // 상단 계좌번호 · 계좌명 박스 (제목 줄 아래 ~ '주식잔고' 탭 위)
+  const titleLine = lines.find((l) => /주식\s*잔고/.test(l.text) && l.bbox.y0 < hdr.bbox.y0 * 0.35);
+  const tabLine =
+    lines.find((l) => /주식\s*잔고|매매손익/.test(l.text) && l.bbox.y0 > (titleLine?.bbox.y1 ?? 0) + 40 && l.bbox.y0 < hdr.bbox.y0) ??
+    lines.find((l) => /비용포함|매입금액/.test(l.text) && l.bbox.y0 < hdr.bbox.y0);
+  let account: Rect | null = null;
+  if (tabLine) {
+    const accTop = Math.max(0, Math.round((titleLine?.bbox.y1 ?? tabLine.bbox.y0 * 0.4) + 6));
+    const accH = Math.round(tabLine.bbox.y0 - accTop - 6);
+    if (accH >= 30 && accTop + accH <= imgH) {
+      account = { left: Math.round(imgW * 0.02), top: accTop, width: Math.min(imgW - Math.round(imgW * 0.02), Math.round(imgW * 0.64)), height: accH };
+    }
+  }
+
+  // 1열(종목명 · 구분)과 2열(평가손익 · 수익률) 사이 세로 경계 추정
+  const tableWords = lines
+    .filter((l) => l.bbox.y0 >= hdr.bbox.y0 && l.bbox.y1 <= bottom)
+    .flatMap((l) => l.words ?? []);
+  const col1Right = tableWords
+    .filter((w) => /^(?:현금|신용|담보|구분)$/.test(w.text.trim()) && w.bbox.x1 < imgW * 0.36)
+    .map((w) => w.bbox.x1);
+  const rateWord = (hdr.words ?? []).find((w) => /수익률/.test(w.text));
+  const rawSplit = col1Right.length ? Math.max(...col1Right) + 6 : Math.round(imgW * 0.275);
+  const maxSplit = rateWord ? Math.min(Math.round(imgW * 0.31), Math.round(rateWord.bbox.x0) - 8) : Math.round(imgW * 0.31);
+  const splitX = Math.max(Math.round(imgW * 0.24), Math.min(maxSplit, Math.round(rawSplit)));
+  const rightLeft = Math.min(imgW - 10, splitX + 4);
+  const rightWidth = Math.max(10, imgW - rightLeft);
+  if (splitX < 40 || rightWidth < 40) return null;
+
+  return {
+    account,
+    names: { left: 0, top, width: splitX, height: bottom - top },
+    nums: { left: rightLeft, top, width: rightWidth, height: bottom - top },
+  };
+}
+
+export async function recognizeImages(files: File[], onProgress: (msg: string) => void): Promise<OcrPage[]> {
   if (!workerPromise) {
     onProgress('글자 인식 준비 중… (처음 한 번은 한글 인식 데이터를 내려받아 조금 걸립니다)');
     workerPromise = import('tesseract.js').then((m) => m.createWorker(['kor', 'eng']) as unknown as Promise<Worker>);
     workerPromise.catch(() => (workerPromise = null));
   }
   const worker = await workerPromise;
-  const out: string[] = [];
+  const out: OcrPage[] = [];
   for (const [i, f] of files.entries()) {
     onProgress(`사진 읽는 중… ${i + 1} / ${files.length}`);
-    out.push((await worker.recognize(f)).data.text);
+    const full = await worker.recognize(f);
+    const page: OcrPage = { text: full.data.text };
+    // NH 잔고 표는 종목명 열과 숫자 열이 세로선으로 맞붙어 있어 열별로 한 번 더 읽으면 정확도가 크게 오른다
+    if (isNhBalanceScreen(page.text) && full.data.lines?.length) {
+      try {
+        const dim = await imageSize(f);
+        const imgW = dim?.width ?? Math.max(...full.data.lines.map((l) => l.bbox.x1)) + 12;
+        const imgH = dim?.height ?? Math.max(...full.data.lines.map((l) => l.bbox.y1)) + 12;
+        const rects = nhTableRects(full.data.lines, imgW, imgH);
+        if (rects) {
+          onProgress(`표 세부 영역 읽는 중… ${i + 1} / ${files.length}`);
+          if (rects.account) {
+            const hi = await cropHighContrast(f, rects.account);
+            page.accountText = hi ? (await worker.recognize(hi)).data.text : (await worker.recognize(f, { rectangle: rects.account })).data.text;
+          }
+          const [namesRes, numsRes] = [await worker.recognize(f, { rectangle: rects.names }), await worker.recognize(f, { rectangle: rects.nums })];
+          page.namesText = namesRes.data.text;
+          page.numsText = numsRes.data.text;
+        }
+      } catch {
+        /* 열 크롭이 실패하면 전체 인식 텍스트로 파싱 */
+      }
+    }
+    out.push(page);
   }
   return out;
 }
@@ -34,6 +159,8 @@ export interface ReviewedAccount {
   rows: PhotoRow[];
   cashKRW: number | null;
   cashUSD: number | null;
+  /** 원본 results 배열의 인덱스 */
+  sourceIndex?: number;
 }
 
 /** 읽은 결과를 표로 보여주고, 고친 값으로 onApply. 계좌를 고르지 않은 화면은 건너뛴다 */
@@ -128,7 +255,7 @@ export function openPhotoReview(results: PhotoResult[], accounts: string[], usdK
       };
     });
     const g = (n: string) => num(sec.querySelector<HTMLInputElement>(`input[name="${n}"]`)!.value);
-    return { account: sec.querySelector<HTMLSelectElement>('select[name="account"]')!.value, rows, cashKRW: g('cashKRW'), cashUSD: g('cashUSD') };
+    return { account: sec.querySelector<HTMLSelectElement>('select[name="account"]')!.value, rows, cashKRW: g('cashKRW'), cashUSD: g('cashUSD'), sourceIndex: si };
   };
   const refresh = (si: number) => {
     try {

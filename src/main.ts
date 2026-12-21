@@ -91,7 +91,7 @@ import {
   type ColumnPrefs,
   type HoldColumn,
 } from './ui/columns';
-import { applyPhoto, guessAccountByTotal, matchHoldings, parseAccountScreen } from './data/photo';
+import { applyPhoto, guessAccountByHoldings, guessAccountByTotal, matchAccountByNumber, matchHoldings, parseAccountScreen } from './data/photo';
 import { fillFromInstruments, listInfo, loadInstrumentList, loadInstruments, refreshInstruments, searchInstruments, type Instrument } from './data/instruments';
 import { applyLedger, resolveCode } from './data/dividends';
 
@@ -1651,33 +1651,99 @@ function pickPhotos() {
   $<HTMLInputElement>('photo-input').click();
 }
 
+const PHOTO_ACCT_KEY = 'stock-dashboard:photo-accounts:v1';
+
+function loadPhotoAccountMap(): Record<string, string> {
+  try {
+    return (JSON.parse(localStorage.getItem(PHOTO_ACCT_KEY) ?? '{}') as Record<string, string>) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function savePhotoAccountMap(map: Record<string, string>): void {
+  try {
+    localStorage.setItem(PHOTO_ACCT_KEY, JSON.stringify(map));
+  } catch {
+    /* 무시 */
+  }
+}
+
 async function updateFromPhotos(files: File[]) {
   if (!excelBook) return;
   const book = excelBook;
   const usd = bookUsdKrw(book);
   const accounts = holdingAccounts();
   const totals = Object.fromEntries(Object.entries(accountTotals(book.holdings, usd)).map(([a, t]) => [a, t.value + t.cash]));
+  // 보유종목이 아직 비어 있는 계좌(예: 처음 올리는 연금2)도 구분할 수 있게 Summary/입금내역 원금을 보조 기준으로 둔다
+  const principals: Record<string, number> = {};
+  for (const a of book.accounts) if (a.principal > 0) principals[a.name] = a.principal;
+  for (const [i, a] of book.depositAccounts.entries()) {
+    if (principals[a]) continue;
+    const sum = book.deposits.reduce((s, d) => s + (d.amounts[i] ?? 0), 0);
+    if (sum > 0) principals[a] = sum;
+  }
   try {
-    const listPromise = loadInstruments(loadSyncSettings()).catch((): Instrument[] => []); // 보유 종목에 없는 종목은 NH 종목 목록에서
-    const texts = await recognizeImages(files, (msg) => showNote(msg));
+    const sync = loadSyncSettings();
+    const remembered = loadPhotoAccountMap();
+    const listPromise = loadInstruments(sync).catch((): Instrument[] => []); // 보유 종목에 없는 종목은 NH 종목 목록에서
+    const pages = await recognizeImages(files, (msg) => showNote(msg));
     const list = await listPromise;
-    const results = texts.map((t) => {
-      const r = parseAccountScreen(t, accounts);
-      r.account ??= guessAccountByTotal(r.total, totals) ?? (files.length === 1 && holdAccount !== 'ALL' ? holdAccount : null);
+    const results = pages.map((p) => {
+      const r = parseAccountScreen(p.text, accounts, p);
+      const acctSource = p.accountText ? `${p.accountText}\n${p.text}` : p.text;
+      const excludeGold = !!r.stockScreen && !r.rows.some((row) => /금현물|KRX\s*금|M04020000/.test(row.ocrName || row.name));
+      const holdFallback =
+        files.length === 1 &&
+        holdAccount !== 'ALL' &&
+        (!r.accountHint || holdAccount.includes(r.accountHint)) &&
+        !(excludeGold && /금계좌|금현물|^금$/.test(holdAccount))
+          ? holdAccount
+          : null;
+      const rememberedRaw = r.accountNumber && accounts.includes(remembered[r.accountNumber]) ? remembered[r.accountNumber] : null;
+      const rememberedAcct =
+        rememberedRaw && (!r.accountHint || rememberedRaw.includes(r.accountHint)) && !(excludeGold && /금계좌|금현물|^금$/.test(rememberedRaw))
+          ? rememberedRaw
+          : null;
+      const byNum = matchAccountByNumber(acctSource, sync?.accountMap, { hint: r.accountHint, excludeGold });
+      const byHoldings = guessAccountByHoldings(r, book.holdings, totals);
+      const byTotal = guessAccountByTotal(r.total, totals, r.accountHint, 0.15, excludeGold);
+      const byPrincipal = r.accountHint ? guessAccountByTotal(r.total, principals, r.accountHint, 0.35, excludeGold) : null;
+      r.account ??= rememberedAcct ?? byNum ?? byHoldings ?? byTotal ?? byPrincipal ?? holdFallback;
+      if (import.meta.env.DEV) {
+        console.info('[photo-account]', {
+          account: r.account,
+          hint: r.accountHint,
+          accountNumber: r.accountNumber,
+          excludeGold,
+          candidates: { rememberedAcct, byNum, byHoldings, byTotal, byPrincipal, holdFallback },
+          total: r.total,
+          totals,
+          principals,
+        });
+      }
       const m = matchHoldings(r, book.holdings);
       return { ...m, rows: fillFromInstruments(m.rows, list) };
     });
     showNote(`사진 ${files.length}장을 읽었습니다. 확인 화면에서 값을 확인하고 적용하세요.`);
-    openPhotoReview(results, accounts, usd, (list) => {
+    openPhotoReview(results, accounts, usd, (applied) => {
       let h = book.holdings;
-      for (const r of list) {
+      const nextMap = { ...remembered };
+      let mapChanged = false;
+      for (const r of applied) {
         h = applyPhoto(h, r.account, r.rows, r.cashKRW, r.cashUSD, usd);
-        // 새로 들어온 종목 키가 그룹에 없으면 그대로 미분류
+        // 화면에서 읽은 계좌번호가 있으면 다음 번에도 바로 같은 계좌로 잡히게 기억 (파일명은 쓰지 않음)
+        const src = r.sourceIndex !== undefined ? results[r.sourceIndex] : undefined;
+        if (src?.accountNumber) {
+          nextMap[src.accountNumber] = r.account;
+          mapChanged = true;
+        }
       }
+      if (mapChanged) savePhotoAccountMap(nextMap);
       holdingsChanged(h);
-      holdAccount = list.length === 1 ? list[0].account : 'ALL';
+      holdAccount = applied.length === 1 ? applied[0].account : 'ALL';
       renderHoldings();
-      showNote(`${list.map((r) => r.account).join(', ')} 계좌를 사진 값으로 바꿨습니다. "② 최신 정보 가져오기"로 현재가를 맞추고 "③ 엑셀 업데이트"로 저장하세요.`);
+      showNote(`${applied.map((r) => r.account).join(', ')} 계좌를 사진 값으로 바꿨습니다. "② 최신 정보 가져오기"로 현재가를 맞추고 "③ 엑셀 업데이트"로 저장하세요.`);
     });
   } catch (ex) {
     showNote(`사진을 읽지 못했습니다: ${ex instanceof Error ? ex.message : String(ex)}`, true);
