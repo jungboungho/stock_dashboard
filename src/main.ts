@@ -54,6 +54,7 @@ import {
 } from './ui/charts';
 import { openConfirm, openForm, parseNumber } from './ui/dialog';
 import { openPhotoReview, recognizeImages } from './ui/photo';
+import { initPwa } from './ui/pwa';
 import {
   addMarketItems,
   marketInfo,
@@ -165,6 +166,7 @@ async function main() {
   // 새로고침 전에 고른 엑셀 파일 (같은 이름일 때만) → ③ 엑셀 업데이트가 다시 고르지 않고 저장
   if (excelBook) void recallHandle().then((h) => (excelHandle = h && h.name === excelBook?.fileName ? h : null));
   buildControls();
+  initPwa([$('install-btn'), $('more-install-row')], () => showNote('홈 화면에 앱으로 설치되었습니다.'));
   instrumentsLabel();
   setModel(excelBook ? makeExcelModel(excelBook) : dummyModel);
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderAll);
@@ -353,72 +355,119 @@ function pressed(container: HTMLElement, id: string | null, attr = 'id') {
   container.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset[attr] === id)));
 }
 
-// ─── 왼쪽 메뉴바 ─────────────────────────────────────────────
+// ─── 5탭 앱 네비게이션 · 분석 서브탭 ──────────────────────────
 
-const narrow = () => window.matchMedia('(max-width: 760px)').matches;
+type AppTab = 'home' | 'holdings' | 'watchlist' | 'analytics' | 'more';
+type AnalyticsSub = 'alloc' | 'year' | 'div' | 'deposit';
 
-function setDrawer(open: boolean) {
-  $('sidebar').classList.toggle('open', open);
-  $('nav-backdrop').hidden = !open;
-  $('nav-toggle').setAttribute('aria-expanded', String(open));
-  if (open) ($('side-nav').querySelector('a:not([hidden])') as HTMLElement | null)?.focus();
-}
+const TAB_TITLES: Record<AppTab, string> = {
+  home: '홈',
+  holdings: '보유 종목',
+  watchlist: '관심 종목',
+  analytics: '분석',
+  more: '더보기',
+};
 
-/** 지금 화면 위쪽에 있는 섹션을 메뉴에서 표시 */
-function markActiveSection() {
-  const links = [...$('side-nav').querySelectorAll<HTMLAnchorElement>('a[data-target]')].filter((a) => !a.hidden);
-  let current = links[0];
-  for (const a of links) {
-    const el = document.getElementById(a.dataset.target!);
-    if (el && el.getBoundingClientRect().top <= 140) current = a;
+let activeTab: AppTab = (() => {
+  try {
+    const s = sessionStorage.getItem('stock-dashboard:tab') as AppTab | null;
+    return s && s in TAB_TITLES ? s : 'home';
+  } catch {
+    return 'home';
   }
-  // 페이지 끝에 닿으면 마지막 섹션
-  if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) current = links.at(-1) ?? current;
-  for (const a of links) a.classList.toggle('active', a === current);
+})();
+let activeAnalytics: AnalyticsSub = 'alloc';
+
+function resizeActiveCharts() {
+  requestAnimationFrame(() => {
+    if (activeTab === 'home') {
+      charts.trend?.value.resize();
+      charts.trend?.ret.resize();
+      charts.compare?.resize();
+    } else if (activeTab === 'analytics') {
+      if (activeAnalytics === 'alloc') charts.donut?.resize();
+      if (activeAnalytics === 'year') charts.ytd?.resize();
+      if (activeAnalytics === 'div') charts.div?.resize();
+      if (activeAnalytics === 'deposit') charts.dep?.resize();
+    }
+  });
 }
 
-/** 숨겨진 섹션(배당 · 계좌별 입금이 없을 때)은 메뉴에서도 숨김 */
+function setTab(tab: AppTab) {
+  activeTab = tab;
+  try {
+    sessionStorage.setItem('stock-dashboard:tab', tab);
+  } catch {
+    /* 무시 */
+  }
+  $('view-title').textContent = TAB_TITLES[tab];
+  for (const el of document.querySelectorAll<HTMLElement>('.tab-view[data-panel]')) {
+    el.classList.toggle('active', el.dataset.panel === tab);
+  }
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
+    const on = b.dataset.tab === tab;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-current', on ? 'page' : 'false');
+  }
+  const filtersNav = $('account-seg').closest<HTMLElement>('.filters');
+  if (filtersNav) filtersNav.hidden = tab === 'watchlist' || tab === 'more';
+  window.scrollTo({ top: 0 });
+  resizeActiveCharts();
+}
+
+function setAnalyticsSub(sub: AnalyticsSub) {
+  activeAnalytics = sub;
+  for (const b of $('analytics-seg').querySelectorAll<HTMLButtonElement>('button[data-sub]')) {
+    const on = b.dataset.sub === sub;
+    b.setAttribute('aria-selected', String(on));
+    b.setAttribute('aria-pressed', String(on));
+  }
+  for (const p of document.querySelectorAll<HTMLElement>('.analytics-pane[data-pane]')) {
+    p.classList.toggle('active', p.dataset.pane === sub);
+  }
+  $('analytics-preset').hidden = !(sub === 'div' || sub === 'deposit');
+  resizeActiveCharts();
+}
+
+/** 숨겨진 섹션(배당 · 계좌별 입금이 없을 때)은 분석 서브탭에서도 숨김 */
 function syncNavItems() {
-  for (const a of $('side-nav').querySelectorAll<HTMLAnchorElement>('a[data-target]')) {
-    const el = document.getElementById(a.dataset.target!);
-    a.hidden = !el || el.hidden;
+  const showDiv = model.hasDividends;
+  const showDep = !!model.deposits?.rows.length;
+  const divBtn = $('analytics-seg').querySelector<HTMLButtonElement>('button[data-sub="div"]');
+  const depBtn = $('analytics-seg').querySelector<HTMLButtonElement>('button[data-sub="deposit"]');
+  if (divBtn) divBtn.hidden = !showDiv;
+  if (depBtn) depBtn.hidden = !showDep;
+  if ((activeAnalytics === 'div' && !showDiv) || (activeAnalytics === 'deposit' && !showDep)) {
+    setAnalyticsSub('alloc');
+  } else {
+    setAnalyticsSub(activeAnalytics);
   }
-  markActiveSection();
 }
 
 function buildNav() {
-  $('side-nav').addEventListener('click', (e) => {
-    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[data-target]');
-    if (!a) return;
-    e.preventDefault();
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    document.getElementById(a.dataset.target!)?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
-    if (narrow()) setDrawer(false);
+  for (const container of [$('side-nav'), $('bottom-nav')]) {
+    container.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-tab]');
+      if (!b?.dataset.tab) return;
+      setTab(b.dataset.tab as AppTab);
+    });
+  }
+  $('analytics-seg').addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-sub]');
+    if (!b?.dataset.sub) return;
+    setAnalyticsSub(b.dataset.sub as AnalyticsSub);
   });
-  $('nav-toggle').addEventListener('click', () => setDrawer(!$('sidebar').classList.contains('open')));
-  $('nav-backdrop').addEventListener('click', () => setDrawer(false));
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && $('sidebar').classList.contains('open')) {
-      setDrawer(false);
-      $('nav-toggle').focus();
-    }
-  });
-  let ticking = false;
-  window.addEventListener(
-    'scroll',
-    () => {
-      if (ticking) return;
-      ticking = true;
-      requestAnimationFrame(() => {
-        markActiveSection();
-        ticking = false;
-      });
-    },
-    { passive: true },
-  );
 
-  // 기간: 자산 추이 카드의 기간과 같은 상태를 쓴다
+  // 더보기 탭의 각 항목은 대응하는 메뉴/테마 버튼으로 연결
+  document.addEventListener('click', (e) => {
+    const row = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-trigger]');
+    if (!row?.dataset.trigger) return;
+    document.getElementById(row.dataset.trigger)?.click();
+  });
+
+  // 기간: 사이드바 · 홈 추이 카드 · 모바일 분석 탭이 같은 상태를 공유
   segButtons($('side-preset'), PRESETS, (id) => applyPreset(id as Preset));
+  segButtons($('analytics-preset'), PRESETS, (id) => applyPreset(id as Preset));
   const onSideDate = () => {
     const a = { start: $<HTMLInputElement>('side-start').value, end: $<HTMLInputElement>('side-end').value };
     if (a.start && a.end && a.start <= a.end) {
@@ -430,11 +479,13 @@ function buildNav() {
   };
   $('side-start').addEventListener('change', onSideDate);
   $('side-end').addEventListener('change', onSideDate);
+  setTab(activeTab);
 }
 
-/** 메뉴바 기간 표시를 지금 상태에 맞춤 */
+/** 메뉴바 · 분석 기간 표시를 지금 상태에 맞춤 */
 function syncSidePeriod() {
   pressed($('side-preset'), state.preset);
+  pressed($('analytics-preset'), state.preset);
   const start = $<HTMLInputElement>('side-start');
   const end = $<HTMLInputElement>('side-end');
   start.min = end.min = firstActiveDate();
@@ -493,21 +544,33 @@ function buildControls() {
     } catch {
       /* 무시 */
     }
+    updateThemeLabel();
     renderAll();
   });
 
-  // 동기화 메뉴
+  // 동기화 메뉴 (PC 드롭다운 · 모바일 바텀시트)
   const menu = $('sync-menu');
+  const backdrop = $('menu-backdrop');
   const btn = $('sync-btn');
   const setMenu = (open: boolean) => {
     menu.hidden = !open;
+    backdrop.hidden = !open;
     btn.setAttribute('aria-expanded', String(open));
-    if (open) (menu.querySelector('button') as HTMLElement | null)?.focus();
+    if (open && window.innerWidth >= 720) {
+      const r = btn.getBoundingClientRect();
+      menu.style.top = `${Math.round(r.bottom + 8)}px`;
+      menu.style.right = `${Math.max(12, Math.round(window.innerWidth - r.right))}px`;
+    } else {
+      menu.style.top = '';
+      menu.style.right = '';
+    }
+    if (open) (menu.querySelector('button:not([hidden])') as HTMLElement | null)?.focus();
   };
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     setMenu(menu.hidden);
   });
+  backdrop.addEventListener('click', () => setMenu(false));
   document.addEventListener('click', (e) => {
     if (!menu.hidden && !menu.contains(e.target as Node)) setMenu(false);
   });
@@ -526,10 +589,8 @@ function buildControls() {
     setMenu(false);
     void runSync();
   });
-  $('side-sync').addEventListener('click', () => {
-    setDrawer(false);
-    void runSync();
-  });
+  $('side-sync').addEventListener('click', () => void runSync());
+  $('quick-sync-btn').addEventListener('click', () => void runSync());
   $('menu-excel').addEventListener('click', () => {
     setMenu(false);
     void pickExcel('import');
@@ -545,7 +606,10 @@ function buildControls() {
     input.value = '';
     if (files.length) await updateFromPhotos(files);
   });
-  $('instruments-btn').addEventListener('click', () => void updateInstrumentList());
+  $('instruments-btn').addEventListener('click', () => {
+    setMenu(false);
+    void updateInstrumentList();
+  });
   $('menu-export').addEventListener('click', () => {
     setMenu(false);
     void exportExcel();
@@ -608,6 +672,22 @@ function buildControls() {
     const { account } = b.dataset;
     if (act === 'edit-holding' && key && account) dialogHolding({ account, key }, null);
     if (act === 'delete-holding' && key && account) confirmDeleteHolding(account, key);
+    if (act === 'jump-account' && account) {
+      holdAccount = account;
+      renderHoldings();
+      setTab('holdings');
+    }
+  });
+
+  // 모바일 보유 종목 카드 탭 → 수정 다이얼로그
+  $('hold-cards').addEventListener('click', (e) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    const card = (e.target as HTMLElement).closest<HTMLElement>('.stock-card[data-key]');
+    if (!card) return;
+    const key = card.dataset.key!;
+    const acc = card.dataset.account ?? '';
+    if (excelBook && model.source === 'excel') dialogHolding({ account: acc, key }, null);
+    else dialogEditStock(key);
   });
 }
 
@@ -622,9 +702,13 @@ function buildSourceControls() {
     .filter(Boolean)
     .join(' · ');
   $('menu-clear').hidden = model.source === 'dummy';
-  $('sync-state').textContent = loadSyncSettings()
+  $('more-clear-row').hidden = model.source === 'dummy';
+  const syncText = loadSyncSettings()
     ? `NH 계좌 잔고 · 모든 종목 현재가${synced ? ` · 마지막 ${timeLabel(synced)}` : ''}`
     : '엑셀 "설정" 시트에 중계 서버 주소 · 접속 토큰이 필요합니다';
+  $('sync-state').textContent = syncText;
+  $('more-sync-sub').textContent = syncText;
+  $('more-excel-sub').textContent = excelBook ? `불러온 파일: ${excelBook.fileName}` : '주식.xlsx 읽기 (브라우저 안에서만 처리)';
   $('side-sync-state').textContent = !excelBook
     ? '엑셀을 먼저 불러오세요'
     : synced
@@ -632,7 +716,10 @@ function buildSourceControls() {
       : loadSyncSettings()
         ? 'NH 잔고 · 현재가 · 관심 종목 시세'
         : '중계 서버 설정이 필요합니다';
-  $('export-state').textContent = excelHandle ? `${excelHandle.name}에 바로 저장` : '보유종목 · 그룹 · 일별 / 월별 자산추이 시트를 넣은 엑셀 파일 저장';
+  const exportText = excelHandle ? `${excelHandle.name}에 바로 저장` : '보유종목 · 그룹 · 일별 / 월별 자산추이 시트를 넣은 엑셀 파일 저장';
+  $('export-state').textContent = exportText;
+  $('more-export-sub').textContent = exportText;
+  updateThemeLabel();
 
   const accSeg = $('account-seg');
   accSeg.hidden = !model.accountFilter;
@@ -676,6 +763,14 @@ function showNote(html: string, error = false, raw = false) {
   else el.textContent = html;
 }
 
+function updateThemeLabel() {
+  const dark = document.documentElement.dataset.theme
+    ? document.documentElement.dataset.theme === 'dark'
+    : window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const el = document.getElementById('more-theme-sub');
+  if (el) el.textContent = dark ? '현재 다크 모드 · 누르면 라이트로 전환' : '현재 라이트 모드 · 누르면 다크로 전환';
+}
+
 function restoreTheme() {
   try {
     const t = localStorage.getItem('theme');
@@ -683,6 +778,7 @@ function restoreTheme() {
   } catch {
     /* 무시 */
   }
+  updateThemeLabel();
 }
 
 function applyPreset(p: Preset) {
@@ -724,7 +820,7 @@ function signed(n: number, text: string) {
 function renderKpis() {
   const last = snaps.at(-1);
   if (!last) {
-    $('kpis').innerHTML = '<div class="kpi">데이터가 없습니다</div>';
+    $('kpis').innerHTML = '<div class="hero-card"><div class="hero-label">데이터가 없습니다</div></div>';
     return;
   }
   const prev = snaps.at(-2) ?? last;
@@ -735,14 +831,12 @@ function renderKpis() {
   const thisYear = years.at(-1);
   const monthly = model.source === 'excel';
 
-  const tiles = [
-    { label: monthly ? '총자산' : '총 평가금', value: won(last.value), delta: `${monthly ? shortDate(prev.date) : '전일'} 대비 ${signed(change, wonSigned(change))}` },
+  const metrics = [
     { label: '투자 원금', value: won(last.principal), delta: `${firstActiveDate()}부터` },
-    { label: '수익금', value: `<span class="${tone(last.profit)}">${wonSigned(last.profit)}</span>`, delta: `단순 수익률 ${signed(last.simpleReturn, pctSigned(last.simpleReturn))}` },
-    { label: '시간가중수익률 (TWR)', value: `<span class="${tone(last.twr)}">${pctSigned(last.twr)}</span>`, delta: `연환산 ${pctSigned(annual)}` },
+    { label: '시간가중 (TWR)', value: `<span class="${tone(last.twr)}">${pctSigned(last.twr)}</span>`, delta: `연환산 ${pctSigned(annual)}` },
   ];
   if (thisYear) {
-    tiles.push({
+    metrics.push({
       label: `${thisYear.year}년 연초대비`,
       value: `<span class="${tone(thisYear.returnRate)}">${pctSigned(thisYear.returnRate)}</span>`,
       delta: model.goal !== null ? `목표 ${pct(model.goal, 0)} 대비 ${pctSigned(thisYear.returnRate - model.goal).replace('%', '%p')}` : `손익 ${wonSigned(thisYear.profit)}`,
@@ -750,11 +844,38 @@ function renderKpis() {
   }
   if (model.hasDividends) {
     const div = summarizeDividends(dividends(), last.date);
-    tiles.push({ label: '최근 12개월 배당', value: won(div.trailing12m), delta: `평가금 대비 ${pct(div.trailing12m / last.value)}` });
+    metrics.push({ label: '최근 12개월 배당', value: won(div.trailing12m), delta: `평가금 대비 ${pct(div.trailing12m / last.value)}` });
   }
-  $('kpis').innerHTML = tiles
-    .map((t) => `<div class="kpi"><div class="label">${t.label}</div><div class="value">${t.value}</div><div class="delta">${t.delta}</div></div>`)
-    .join('');
+
+  let acctBar = '';
+  if (excelBook && model.source === 'excel') {
+    const totals = accountTotals(excelBook.holdings, model.usdKrw);
+    const accs = holdingAccounts().filter((a) => totals[a] && totals[a].value + totals[a].cash > 0);
+    if (accs.length) {
+      acctBar = `<div class="home-accounts" aria-label="계좌별 바로가기">${accs
+        .map((a) => {
+          const v = totals[a].value + totals[a].cash;
+          return `<button type="button" class="acct-pill" data-act="jump-account" data-account="${escapeHtml(a)}"><span>${escapeHtml(a)}</span><strong>${wonShort(v)}</strong></button>`;
+        })
+        .join('')}</div>`;
+    }
+  }
+
+  $('kpis').innerHTML = `<div class="hero-card">
+      <div class="hero-top">
+        <div>
+          <div class="hero-label">${monthly ? '내 총자산' : '총 평가금'}</div>
+          <div class="hero-value">${won(last.value)}</div>
+          <div class="hero-profit-row">
+            <span class="hero-pill ${tone(last.profit)}">${wonSigned(last.profit)} (${pctSigned(last.simpleReturn)})</span>
+            <span class="hero-delta">${monthly ? shortDate(prev.date) : '전일'} 대비 ${signed(change, wonSigned(change))}</span>
+          </div>
+        </div>
+      </div>
+      <div class="hero-metrics">${metrics
+        .map((m) => `<div class="hero-metric"><div class="label">${m.label}</div><div class="value">${m.value}</div><div class="delta">${m.delta}</div></div>`)
+        .join('')}</div>
+    </div>${acctBar}`;
 }
 
 /** 자산 추이용 스냅샷: 전체, 또는 고른 계좌들의 합 */
@@ -1366,13 +1487,18 @@ async function runSync() {
   if (syncing) return;
   syncing = true;
   const btn = $<HTMLButtonElement>('side-sync');
+  const qbtn = $<HTMLButtonElement>('quick-sync-btn');
   btn.disabled = true;
+  qbtn.disabled = true;
+  qbtn.classList.add('spinning');
   btn.textContent = '가져오는 중…';
   try {
     await runSyncOnce();
   } finally {
     syncing = false;
     btn.disabled = false;
+    qbtn.disabled = false;
+    qbtn.classList.remove('spinning');
     btn.textContent = '최신 정보 가져오기';
   }
 }
@@ -1606,14 +1732,24 @@ async function exportExcel() {
 /** 버튼 설명: 지금 쓰는 종목 목록 (공유 목록이면 다른 기기에서 받은 것도 포함) */
 function instrumentsLabel() {
   const btn = $('instruments-btn');
+  const setSub = (msg: string) => {
+    const s1 = document.getElementById('instruments-state');
+    const s2 = document.getElementById('more-instruments-sub');
+    if (s1) s1.textContent = msg;
+    if (s2) s2.textContent = msg;
+  };
   loadInstrumentList(loadSyncSettings())
     .then((l) => {
       const i = listInfo(l);
-      const where = { shared: '모든 기기 공유 목록', local: '이 브라우저 저장본', bundled: '사이트 기본 목록 (국내만)' }[i.source];
-      btn.title = `${where}: 국내 ${number(i.kr)} · 미국 ${number(i.us)}${i.updatedAt ? ` (${timeLabel(i.updatedAt)})` : ''}. 누르면 NH 최신 목록을 받아 모든 기기에 공유합니다`;
+      const where = { shared: '공유 목록', local: '브라우저 저장본', bundled: '기본 목록(국내)' }[i.source];
+      const msg = `${where} · 국내 ${number(i.kr)} · 미국 ${number(i.us)}${i.updatedAt ? ` (${timeLabel(i.updatedAt)})` : ''}`;
+      btn.title = msg;
+      setSub(msg);
     })
     .catch(() => {
-      btn.title = 'NH 국내 · 미국 종목 목록을 최신으로 받아 모든 기기에 공유합니다';
+      const msg = 'NH 국내 · 미국 종목 목록 최신화';
+      btn.title = msg;
+      setSub(msg);
     });
 }
 
@@ -1919,6 +2055,7 @@ function renderHoldings() {
   const max = Math.max(1, ...ps.map((p) => p.valueKRW));
   $('hold-empty').hidden = ps.length > 0;
   $('hold-wrap').hidden = ps.length === 0;
+  $('hold-cards').hidden = ps.length === 0;
   $('hold-empty').textContent = excel
     ? `${holdAccount === 'ALL' ? '' : `${holdAccount} 계좌에 `}보유 종목이 없습니다. "+ 종목 추가"로 입력하거나 "② 최신 정보 가져오기"로 NH 계좌를 채우세요.`
     : '보유 종목 정보는 동기화 후 표시됩니다. 그룹별 비중의 "+ 종목 직접 추가"로 입력한 종목은 여기에도 나옵니다.';
@@ -1975,6 +2112,33 @@ function renderHoldings() {
         </tr>`;
       })
       .join('')}</tbody>`;
+
+  // 좁은 화면(모바일 · 폴드 접힘): 토스 스타일 종목 카드 리스트
+  $('hold-cards').innerHTML = ps
+    .map((p) => {
+      const profit = p.valueKRW - p.costKRW;
+      const rate = p.costKRW > 0 ? profit / p.costKRW : 0;
+      const acc = p.accountId ?? '';
+      const accChip = multi ? `<span class="chip">${escapeHtml(excel ? acc : acc ? accountName(acc) : '-')}</span>` : '';
+      const grp = groupNameOf(p.key);
+      const grpChip = grp && grp !== UNGROUPED ? `<span class="chip">${escapeHtml(grp)}</span>` : '';
+      const chg = p.change != null ? ` <span class="nowrap">오늘 ${signed(p.change, pctSigned(p.change))}</span>` : '';
+      const curPrice = p.price != null ? unitPrice(p.price, p.currency) : '-';
+      return `<div class="stock-card" data-key="${escapeHtml(p.key)}" data-account="${escapeHtml(acc)}" role="button" tabindex="0">
+        <div class="sc-left">
+          <div class="sc-title-row">
+            <span class="sc-name">${escapeHtml(p.name)}</span>
+          </div>
+          <div class="sc-meta">${accChip}${grpChip}<span class="nowrap">${number(p.quantity)}주 · ${curPrice}</span>${chg}</div>
+        </div>
+        <div class="sc-right">
+          <div class="sc-value">${won(p.valueKRW)}</div>
+          <div class="sc-sub">${p.price === null ? '-' : `<span class="${tone(profit)}">${wonSigned(profit)} (${pctSigned(rate)})</span>`}</div>
+        </div>
+        ${excel ? `<div class="sc-actions"><button type="button" class="mini danger" data-act="delete-holding" data-account="${escapeHtml(acc)}" data-key="${escapeHtml(p.key)}" aria-label="${escapeHtml(p.name)} 삭제">✕</button></div>` : ''}
+      </div>`;
+    })
+    .join('');
 }
 
 // ─── 보유 종목 컬럼 설정 ──────────────────────────────────────
@@ -2113,6 +2277,7 @@ function renderWatchlist() {
   const items = watchItemsIn(w, watchGroups);
   $('watch-empty').hidden = items.length > 0;
   $('watch-wrap').hidden = items.length === 0;
+  $('watch-cards').hidden = items.length === 0;
   $('watch-empty').textContent = w.items.length
     ? '고른 그룹에 종목이 없습니다.'
     : '"+ 그룹"으로 그룹을 만들고 "+ 종목 추가"로 종목을 넣으세요. 시세는 ② 최신 정보 가져오기 때 받습니다.';
@@ -2150,6 +2315,30 @@ function renderWatchlist() {
         </tr>`;
       })
       .join('')}</tbody>`;
+
+  // 좁은 화면(모바일 · 폴드 접힘): 관심 종목 시세 카드 리스트
+  $('watch-cards').innerHTML = items
+    .map((i) => {
+      const g = i.group || WATCH_UNGROUPED;
+      const closeInfo = i.close != null ? `종가 ${price(i.close, i)}${i.closeChange != null ? ` (${pctSigned(i.closeChange)})` : ''}` : '';
+      return `<div class="stock-card">
+        <div class="sc-left">
+          <div class="sc-title-row">
+            <span class="sc-name">${escapeHtml(i.name)}</span>
+          </div>
+          <div class="sc-meta"><span class="chip">${escapeHtml(g)}</span>${tag(i)}${closeInfo ? `<span>${closeInfo}</span>` : ''}</div>
+        </div>
+        <div class="sc-right">
+          <div class="sc-value">${price(i.price, i)}</div>
+          <div class="sc-sub">${rate(i.change)}</div>
+        </div>
+        ${on ? `<div class="sc-actions">
+          <button type="button" class="mini" data-act="watch-move" data-code="${escapeHtml(i.code)}" data-group="${escapeHtml(i.group)}" aria-label="${escapeHtml(i.name)} 그룹 바꾸기">✎</button>
+          <button type="button" class="mini danger" data-act="watch-remove" data-code="${escapeHtml(i.code)}" data-group="${escapeHtml(i.group)}" aria-label="${escapeHtml(i.name)} 빼기">✕</button>
+        </div>` : ''}
+      </div>`;
+    })
+    .join('');
 }
 
 const watchGroupOptions = () => [...(excelBook?.watchlist.groups ?? []), WATCH_UNGROUPED].map((g) => ({ value: g, label: g }));

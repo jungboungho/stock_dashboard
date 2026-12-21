@@ -2,258 +2,423 @@
 <html lang="ko">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>자산 대시보드</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232a78d6'/><path d='M7 22l6-7 5 4 7-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+    <meta name="theme-color" content="#3182f6" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121418" media="(prefers-color-scheme: dark)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="자산 대시보드" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap" />
   </head>
   <body>
     <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="섹션 메뉴">
-      <div class="side-brand">자산 대시보드</div>
-      <nav class="side-nav" id="side-nav" aria-label="섹션으로 이동">
-        <a href="#kpis" data-target="kpis">요약</a>
-        <a href="#sec-trend" data-target="sec-trend">자산 추이</a>
-        <a href="#sec-year" data-target="sec-year">연도별 수익률</a>
-        <a href="#sec-alloc" data-target="sec-alloc">그룹별 비중</a>
-        <a href="#div-card" data-target="div-card">배당</a>
-        <a href="#deposit-card" data-target="deposit-card">계좌별 입금</a>
-        <a href="#sec-hold" data-target="sec-hold">보유 종목</a>
-        <a href="#sec-watch" data-target="sec-watch">관심 종목</a>
-      </nav>
-      <div class="side-sync">
-        <button type="button" class="btn primary" id="side-sync">최신 정보 가져오기</button>
-        <p class="side-hint" id="side-sync-state"></p>
-      </div>
-      <div class="side-period" aria-label="기간">
-        <div class="side-label">기간</div>
-        <div class="side-presets" id="side-preset" role="group" aria-label="기간 선택"></div>
-        <label class="side-date" for="side-start"><span>시작</span><input type="date" id="side-start" aria-label="기간 시작일" /></label>
-        <label class="side-date" for="side-end"><span>끝</span><input type="date" id="side-end" aria-label="기간 종료일" /></label>
-        <p class="side-hint">자산 추이 · 배당 · 계좌별 입금에 함께 적용</p>
-      </div>
-    </aside>
-    <div class="nav-backdrop" id="nav-backdrop" hidden></div>
-    <div id="app">
-      <header class="topbar">
-        <div class="title-row">
-          <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-label="메뉴 열기" aria-controls="sidebar" aria-expanded="false">☰</button>
-          <div>
-            <h1>자산 대시보드</h1>
-            <p class="sub" id="asof"></p>
-          </div>
+      <!-- PC / 폴드 펼침: 좌측 앱 네비게이션 레일 -->
+      <aside class="sidebar" id="sidebar" aria-label="앱 메뉴">
+        <div class="side-brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l5-5 4 3 7-8"/><circle cx="20" cy="7" r="1.5" fill="currentColor" stroke="none"/></svg>
+          </span>
+          <span>자산 대시보드</span>
         </div>
-        <div class="topbar-right">
-          <button type="button" class="btn" id="instruments-btn" title="NH 국내 · 미국 종목 목록을 최신으로 받아 사진 업데이트의 종목 찾기에 씁니다">종목 목록 업데이트</button>
-          <div class="sync">
-            <button type="button" class="btn primary" id="sync-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="sync-menu">
-              <span aria-hidden="true">⟳</span> 마이데이터 동기화 <span class="caret-down" aria-hidden="true">▾</span>
-            </button>
-            <div class="menu" id="sync-menu" role="menu" hidden>
-              <button type="button" role="menuitem" id="menu-excel">
-                <span>① 엑셀 불러오기</span>
-                <small>Summary · 입금내역 · 보유종목 · 그룹 (브라우저 안에서만 읽음)</small>
-              </button>
-              <button type="button" role="menuitem" id="menu-sync">
-                <span>② 최신 정보 가져오기</span>
-                <small id="sync-state">NH 계좌 잔고 · 모든 종목 현재가</small>
-              </button>
-              <button type="button" role="menuitem" id="menu-photo">
-                <span>사진으로 계좌 업데이트</span>
-                <small>증권사 앱 계좌 화면 캡처로 종목 · 수량 · 현금 갱신 (ISA · 연금 · IRP)</small>
-              </button>
-              <button type="button" role="menuitem" id="menu-export">
-                <span>③ 엑셀 업데이트</span>
-                <small id="export-state">보유종목 · 그룹 · 일별 / 월별 자산추이 저장, Summary 연결</small>
-              </button>
-              <button type="button" role="menuitem" id="menu-clear" class="danger">
-                <span>불러온 데이터 지우기</span>
-                <small>이 브라우저에 저장된 값 삭제</small>
-              </button>
-            </div>
-            <input type="file" id="excel-input" accept=".xlsx" hidden />
-            <input type="file" id="photo-input" accept="image/*" multiple hidden />
-          </div>
-          <button class="icon-btn" id="theme-toggle" type="button" aria-label="화면 테마 전환">◐</button>
-        </div>
-      </header>
-      <p class="notice" id="source-note" hidden></p>
+        <nav class="side-nav" id="side-nav" aria-label="화면 이동">
+          <button type="button" class="nav-item active" data-tab="home">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>
+            <span>홈</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="holdings">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 10h18"/><path d="M7 15h4"/></svg>
+            <span>보유</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="watchlist">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 3 14.9 8.9 21.4 9.8 16.7 14.4 17.8 20.8 12 17.8 6.2 20.8 7.3 14.4 2.6 9.8 9.1 8.9 12 3"/></svg>
+            <span>관심</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="analytics">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12A9 9 0 1 1 12 3v9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/></svg>
+            <span>분석</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="more">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg>
+            <span>더보기</span>
+          </button>
+        </nav>
 
-      <nav class="filters" aria-label="계좌 선택">
-        <div class="seg" id="account-seg" role="group"></div>
-      </nav>
-
-      <section class="kpis" id="kpis" aria-label="요약"></section>
-
-      <section class="card" aria-labelledby="trend-title" id="sec-trend">
-        <div class="card-head">
-          <div>
-            <h2 id="trend-title">자산 추이</h2>
-            <p class="hint">원금 위로 칠해진 부분이 수익금입니다 (빨강 = 수익, 파랑 = 손실)</p>
-          </div>
-          <div class="seg small" id="return-mode" role="group" aria-label="수익률 기준">
-            <button type="button" data-mode="simple">단순 수익률</button>
-            <button type="button" data-mode="twr">시간가중(TWR)</button>
-          </div>
+        <div class="side-sync">
+          <button type="button" class="btn primary" id="side-sync">최신 정보 가져오기</button>
+          <p class="side-hint" id="side-sync-state"></p>
         </div>
 
-        <div class="range-row trend-accounts" id="trend-accounts-row" hidden>
-          <span class="hint">계좌</span>
-          <div class="seg small chips" id="trend-accounts" role="group" aria-label="자산 추이 계좌 (여러 개 선택)"></div>
+        <div class="side-period" aria-label="기간">
+          <div class="side-label">기간</div>
+          <div class="side-presets" id="side-preset" role="group" aria-label="기간 선택"></div>
+          <label class="side-date" for="side-start"><span>시작</span><input type="date" id="side-start" aria-label="기간 시작일" /></label>
+          <label class="side-date" for="side-end"><span>끝</span><input type="date" id="side-end" aria-label="기간 종료일" /></label>
+          <p class="side-hint">자산 추이 · 배당 · 입금에 적용</p>
         </div>
-        <p class="hint" id="trend-accounts-note" hidden></p>
+      </aside>
 
-        <div class="range-row">
-          <div class="seg small" id="preset-seg" role="group" aria-label="기간"></div>
-          <div class="date-range">
-            <input type="date" id="a-start" aria-label="기간 시작일" />
-            <span>~</span>
-            <input type="date" id="a-end" aria-label="기간 종료일" />
-          </div>
-          <label class="check"><input type="checkbox" id="compare-toggle" /> 다른 기간과 비교</label>
-        </div>
-
-        <div class="range-row compare-row" id="compare-row" hidden>
-          <span class="tag tag-b">비교 기간</span>
-          <div class="seg small" role="group" aria-label="비교 기간 제안">
-            <button type="button" id="b-prev">직전 기간</button>
-            <button type="button" id="b-lastyear">전년 동기</button>
-          </div>
-          <div class="date-range">
-            <input type="date" id="b-start" aria-label="비교 기간 시작일" />
-            <span>~</span>
-            <input type="date" id="b-end" aria-label="비교 기간 종료일" />
-          </div>
-        </div>
-
-        <div class="legend" id="trend-legend"></div>
-        <div class="chart-stack">
-          <div class="chart-box tall"><canvas id="value-chart" aria-label="평가금과 원금 추이"></canvas></div>
-          <div class="chart-box short"><canvas id="return-chart" aria-label="수익률 추이"></canvas></div>
-        </div>
-
-        <div id="period-stats"></div>
-
-        <div id="compare-panel" hidden>
-          <h3>기간별 누적 수익률 (시간가중, 시작일 = 0%)</h3>
-          <div class="legend" id="compare-legend"></div>
-          <div class="chart-box mid"><canvas id="compare-chart" aria-label="기간 비교 수익률"></canvas></div>
-        </div>
-      </section>
-
-      <section class="card" aria-labelledby="year-title" id="sec-year">
-        <div class="card-head">
-          <div>
-            <h2 id="year-title">연도별 수익률 (연초 대비)</h2>
-            <p class="hint">연초대비 = 자산 ÷ (연초 자산 + 올해 순입금) − 1 · 입출금 효과를 뺀 그해 수익률</p>
-          </div>
-        </div>
-        <div class="year-grid">
-          <div class="table-wrap"><table id="year-table" class="data"></table></div>
-          <div>
-            <div class="legend" id="ytd-legend"></div>
-            <div class="chart-box mid"><canvas id="ytd-chart" aria-label="연도별 연초 대비 수익률 추이"></canvas></div>
-            <p class="hint" id="ytd-note"></p>
-          </div>
-        </div>
-      </section>
-
-
-      <div class="grid-2" id="grid-2">
-        <section class="card" aria-labelledby="alloc-title" id="sec-alloc">
-          <div class="card-head">
+      <div id="app">
+        <!-- 상단 스티키 앱바 -->
+        <header class="topbar">
+          <div class="title-row">
             <div>
-              <h2 id="alloc-title">그룹별 비중</h2>
-              <p class="hint" id="alloc-note"></p>
+              <h1 id="view-title">홈</h1>
+              <p class="sub" id="asof"></p>
             </div>
-            <div class="seg small" id="group-seg" role="group" aria-label="그룹 기준"></div>
           </div>
-          <div class="group-toolbar" id="group-toolbar" hidden>
-            <button type="button" class="btn primary" id="group-add">+ 새 그룹</button>
-            <button type="button" class="btn" id="stock-add">+ 종목 직접 추가</button>
-            <span class="hint">그룹 줄을 누르면 소속 종목을 보고 편집할 수 있습니다</span>
+          <div class="topbar-right">
+            <button type="button" class="btn install-btn" id="install-btn" hidden title="홈 화면에 앱으로 설치">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/></svg>
+              <span>설치</span>
+            </button>
+            <button type="button" class="icon-btn" id="quick-sync-btn" title="최신 정보 가져오기" aria-label="최신 정보 가져오기">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.4 6.4"/><path d="M3 12a9 9 0 0 1 15.4-6.4"/><polyline points="19 2 19 6 15 6"/><polyline points="5 22 5 18 9 18"/></svg>
+            </button>
+            <div class="sync">
+              <button type="button" class="btn primary sync-trigger" id="sync-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="sync-menu">
+                <span>동기화</span> <span class="caret-down" aria-hidden="true">▾</span>
+              </button>
+              <input type="file" id="excel-input" accept=".xlsx" hidden />
+              <input type="file" id="photo-input" accept="image/*" multiple hidden />
+            </div>
+            <button class="icon-btn theme-btn-top" id="theme-toggle" type="button" aria-label="화면 테마 전환" title="화면 테마 전환">◐</button>
           </div>
-          <p class="empty-state" id="alloc-empty" hidden></p>
-          <div class="alloc" id="alloc-body">
-            <div class="chart-box donut"><canvas id="alloc-chart" aria-label="그룹별 비중"></canvas></div>
-            <div class="table-wrap"><table id="group-table" class="data"></table></div>
-          </div>
-          <div id="group-detail"></div>
-        </section>
+        </header>
 
-        <section class="card" aria-labelledby="div-title" id="div-card">
-          <div class="card-head">
-            <h2 id="div-title">배당</h2>
-            <span class="hint">세후 입금 기준</span>
+        <p class="notice" id="source-note" hidden></p>
+
+        <nav class="filters" aria-label="계좌 선택">
+          <div class="seg" id="account-seg" role="group"></div>
+        </nav>
+
+        <!-- ── 탭 1: 홈 ────────────────────────────────────────── -->
+        <div class="tab-view active" data-panel="home">
+          <section class="kpis" id="kpis" aria-label="요약"></section>
+
+          <section class="card" aria-labelledby="trend-title" id="sec-trend">
+            <div class="card-head">
+              <div>
+                <h2 id="trend-title">자산 추이</h2>
+                <p class="hint">원금 위로 칠해진 부분이 수익금입니다 (빨강 = 수익, 파랑 = 손실)</p>
+              </div>
+              <div class="seg small" id="return-mode" role="group" aria-label="수익률 기준">
+                <button type="button" data-mode="simple">단순 수익률</button>
+                <button type="button" data-mode="twr">시간가중(TWR)</button>
+              </div>
+            </div>
+
+            <div class="range-row trend-accounts" id="trend-accounts-row" hidden>
+              <span class="hint">계좌</span>
+              <div class="seg small chips scroll-chips" id="trend-accounts" role="group" aria-label="자산 추이 계좌 (여러 개 선택)"></div>
+            </div>
+            <p class="hint" id="trend-accounts-note" hidden></p>
+
+            <div class="range-row">
+              <div class="seg small scroll-chips" id="preset-seg" role="group" aria-label="기간"></div>
+              <div class="date-range">
+                <input type="date" id="a-start" aria-label="기간 시작일" />
+                <span>~</span>
+                <input type="date" id="a-end" aria-label="기간 종료일" />
+              </div>
+              <label class="check"><input type="checkbox" id="compare-toggle" /> 다른 기간과 비교</label>
+            </div>
+
+            <div class="range-row compare-row" id="compare-row" hidden>
+              <span class="tag tag-b">비교 기간</span>
+              <div class="seg small" role="group" aria-label="비교 기간 제안">
+                <button type="button" id="b-prev">직전 기간</button>
+                <button type="button" id="b-lastyear">전년 동기</button>
+              </div>
+              <div class="date-range">
+                <input type="date" id="b-start" aria-label="비교 기간 시작일" />
+                <span>~</span>
+                <input type="date" id="b-end" aria-label="비교 기간 종료일" />
+              </div>
+            </div>
+
+            <div class="legend" id="trend-legend"></div>
+            <div class="chart-stack">
+              <div class="chart-box tall"><canvas id="value-chart" aria-label="평가금과 원금 추이"></canvas></div>
+              <div class="chart-box short"><canvas id="return-chart" aria-label="수익률 추이"></canvas></div>
+            </div>
+
+            <div id="period-stats"></div>
+
+            <div id="compare-panel" hidden>
+              <h3>기간별 누적 수익률 (시간가중, 시작일 = 0%)</h3>
+              <div class="legend" id="compare-legend"></div>
+              <div class="chart-box mid"><canvas id="compare-chart" aria-label="기간 비교 수익률"></canvas></div>
+            </div>
+          </section>
+        </div>
+
+        <!-- ── 탭 2: 보유 종목 ────────────────────────────────── -->
+        <div class="tab-view" data-panel="holdings">
+          <section class="card" aria-labelledby="hold-title" id="sec-hold">
+            <div class="card-head">
+              <div>
+                <h2 id="hold-title">보유 종목</h2>
+                <p class="hint" id="hold-count"></p>
+              </div>
+              <div class="head-tools">
+                <button type="button" class="btn small-btn wide-only" id="hold-cols-btn" aria-haspopup="dialog">컬럼 설정</button>
+              </div>
+            </div>
+            <div class="group-toolbar" id="hold-toolbar" hidden>
+              <div class="seg small scroll-chips" id="hold-account-seg" role="group" aria-label="계좌 선택"></div>
+              <div class="action-pills">
+                <button type="button" class="btn primary" id="holding-add">+ 종목 추가</button>
+                <button type="button" class="btn" id="cash-edit">현금 수정</button>
+                <button type="button" class="btn" id="holding-photo">사진 업데이트</button>
+              </div>
+            </div>
+            <p class="empty-state" id="hold-empty" hidden></p>
+            <div class="stock-cards mobile-only" id="hold-cards"></div>
+            <div class="table-wrap wide-only" id="hold-wrap"><table id="hold-table" class="data"></table></div>
+          </section>
+        </div>
+
+        <!-- ── 탭 3: 관심 종목 ────────────────────────────────── -->
+        <div class="tab-view" data-panel="watchlist">
+          <section class="card" aria-labelledby="watch-title" id="sec-watch">
+            <div class="card-head">
+              <div>
+                <h2 id="watch-title">관심 종목</h2>
+                <p class="hint" id="watch-count"></p>
+              </div>
+            </div>
+            <div class="group-toolbar" id="watch-toolbar">
+              <div class="seg small chips scroll-chips" id="watch-group-seg" role="group" aria-label="관심 종목 그룹 (여러 개 선택)"></div>
+              <div class="action-pills">
+                <button type="button" class="btn primary" id="watch-add">+ 종목 추가</button>
+                <button type="button" class="btn" id="watch-group-add">+ 그룹</button>
+                <button type="button" class="btn" id="watch-group-edit">그룹 편집</button>
+                <button type="button" class="btn" id="watch-market-add" title="코스피 · 나스닥 · S&P500 · 다우존스 · 필라델피아 반도체 · 원/달러 · 원/엔 · 금">+ 시장 지표</button>
+              </div>
+            </div>
+            <p class="empty-state" id="watch-empty" hidden></p>
+            <div class="stock-cards mobile-only" id="watch-cards"></div>
+            <div class="table-wrap wide-only" id="watch-wrap"><table id="watch-table" class="data"></table></div>
+          </section>
+        </div>
+
+        <!-- ── 탭 4: 분석 (서브탭: 그룹별 비중 · 연도별 · 배당 · 입금) ── -->
+        <div class="tab-view" data-panel="analytics">
+          <div class="subtab-bar">
+            <div class="seg scroll-chips" id="analytics-seg" role="tablist" aria-label="분석 항목">
+              <button type="button" role="tab" data-sub="alloc" aria-selected="true" aria-pressed="true">그룹별 비중</button>
+              <button type="button" role="tab" data-sub="year" aria-selected="false" aria-pressed="false">연도별 수익률</button>
+              <button type="button" role="tab" data-sub="div" aria-selected="false" aria-pressed="false">배당</button>
+              <button type="button" role="tab" data-sub="deposit" aria-selected="false" aria-pressed="false">계좌별 입금</button>
+            </div>
+            <div class="seg small scroll-chips mobile-period" id="analytics-preset" role="group" aria-label="분석 기간" hidden></div>
           </div>
-          <div class="mini-kpis" id="div-kpis"></div>
-          <div class="chart-box mid"><canvas id="div-chart" aria-label="월별 배당금"></canvas></div>
-          <div class="table-wrap"><table id="div-table" class="data"></table></div>
-        </section>
+
+          <div class="grid-2 single" id="grid-2">
+            <section class="card analytics-pane active" data-pane="alloc" aria-labelledby="alloc-title" id="sec-alloc">
+              <div class="card-head">
+                <div>
+                  <h2 id="alloc-title">그룹별 비중</h2>
+                  <p class="hint" id="alloc-note"></p>
+                </div>
+                <div class="seg small scroll-chips" id="group-seg" role="group" aria-label="그룹 기준"></div>
+              </div>
+              <div class="group-toolbar" id="group-toolbar" hidden>
+                <button type="button" class="btn primary" id="group-add">+ 새 그룹</button>
+                <button type="button" class="btn" id="stock-add">+ 종목 직접 추가</button>
+                <span class="hint">그룹 줄을 누르면 소속 종목을 보고 편집할 수 있습니다</span>
+              </div>
+              <p class="empty-state" id="alloc-empty" hidden></p>
+              <div class="alloc" id="alloc-body">
+                <div class="chart-box donut"><canvas id="alloc-chart" aria-label="그룹별 비중"></canvas></div>
+                <div class="table-wrap"><table id="group-table" class="data"></table></div>
+              </div>
+              <div id="group-detail"></div>
+            </section>
+
+            <section class="card analytics-pane" data-pane="div" aria-labelledby="div-title" id="div-card">
+              <div class="card-head">
+                <h2 id="div-title">배당</h2>
+                <span class="hint">세후 입금 기준</span>
+              </div>
+              <div class="mini-kpis" id="div-kpis"></div>
+              <div class="chart-box mid"><canvas id="div-chart" aria-label="월별 배당금"></canvas></div>
+              <div class="table-wrap"><table id="div-table" class="data"></table></div>
+            </section>
+          </div>
+
+          <section class="card analytics-pane" data-pane="year" aria-labelledby="year-title" id="sec-year">
+            <div class="card-head">
+              <div>
+                <h2 id="year-title">연도별 수익률 (연초 대비)</h2>
+                <p class="hint">연초대비 = 자산 ÷ (연초 자산 + 올해 순입금) − 1 · 입출금 효과를 뺀 그해 수익률</p>
+              </div>
+            </div>
+            <div class="year-grid">
+              <div class="table-wrap"><table id="year-table" class="data"></table></div>
+              <div>
+                <div class="legend" id="ytd-legend"></div>
+                <div class="chart-box mid"><canvas id="ytd-chart" aria-label="연도별 연초 대비 수익률 추이"></canvas></div>
+                <p class="hint" id="ytd-note"></p>
+              </div>
+            </div>
+          </section>
+
+          <section class="card analytics-pane" data-pane="deposit" aria-labelledby="dep-title" id="deposit-card" hidden>
+            <div class="card-head">
+              <div>
+                <h2 id="dep-title">계좌별 입금</h2>
+                <p class="hint">입금내역 기준 · 음수는 출금 또는 다른 계좌로 이체 · 막대는 선택한 기간만 표시</p>
+              </div>
+            </div>
+            <div class="mini-kpis" id="dep-kpis"></div>
+            <div class="year-grid">
+              <div class="table-wrap"><table id="dep-table" class="data"></table></div>
+              <div>
+                <div class="legend" id="dep-legend"></div>
+                <div class="chart-box mid"><canvas id="dep-chart" aria-label="월별 계좌별 입금"></canvas></div>
+              </div>
+            </div>
+            <details id="dep-log">
+              <summary id="dep-log-summary"></summary>
+              <div class="table-wrap"><table id="dep-log-table" class="data"></table></div>
+            </details>
+          </section>
+        </div>
+
+        <!-- ── 탭 5: 더보기 (엑셀 · 사진 · 동기화 · 설정) ────────── -->
+        <div class="tab-view" data-panel="more">
+          <section class="card settings-card">
+            <h2 class="settings-title">데이터 동기화</h2>
+            <div class="settings-list">
+              <button type="button" class="settings-row" data-trigger="menu-excel">
+                <div class="row-text">
+                  <strong>① 엑셀 불러오기</strong>
+                  <small id="more-excel-sub">주식.xlsx 읽기 (브라우저 안에서만 처리)</small>
+                </div>
+                <span class="chev" aria-hidden="true">›</span>
+              </button>
+              <button type="button" class="settings-row" data-trigger="menu-sync">
+                <div class="row-text">
+                  <strong>② 최신 정보 가져오기</strong>
+                  <small id="more-sync-sub">NH 계좌 잔고 · 모든 종목 시세 · 배당</small>
+                </div>
+                <span class="chev" aria-hidden="true">›</span>
+              </button>
+              <button type="button" class="settings-row" data-trigger="menu-photo">
+                <div class="row-text">
+                  <strong>사진으로 계좌 업데이트</strong>
+                  <small>NH 나무 · 신한 SOL · 도미노 캡처로 잔고 갱신 (ISA · 연금 · IRP)</small>
+                </div>
+                <span class="chev" aria-hidden="true">›</span>
+              </button>
+              <button type="button" class="settings-row" data-trigger="menu-export">
+                <div class="row-text">
+                  <strong>③ 엑셀 업데이트</strong>
+                  <small id="more-export-sub">보유종목 · 그룹 · 관심종목 · 자산추이 저장</small>
+                </div>
+                <span class="chev" aria-hidden="true">›</span>
+              </button>
+              <button type="button" class="settings-row" data-trigger="instruments-btn">
+                <div class="row-text">
+                  <strong>종목 목록 업데이트</strong>
+                  <small id="more-instruments-sub">NH 국내 · 미국 종목 목록 최신화</small>
+                </div>
+                <span class="chev" aria-hidden="true">›</span>
+              </button>
+            </div>
+          </section>
+
+          <section class="card settings-card">
+            <h2 class="settings-title">앱 · 화면 설정</h2>
+            <div class="settings-list">
+              <button type="button" class="settings-row accent" id="more-install-row" hidden>
+                <div class="row-text">
+                  <strong>앱으로 설치 (PWA)</strong>
+                  <small>홈 화면에 추가해 전체 화면 앱처럼 사용</small>
+                </div>
+                <span class="chip ok">설치</span>
+              </button>
+              <button type="button" class="settings-row" data-trigger="theme-toggle">
+                <div class="row-text">
+                  <strong>화면 테마</strong>
+                  <small id="more-theme-sub">라이트 / 다크 모드 전환</small>
+                </div>
+                <span class="chev" aria-hidden="true">›</span>
+              </button>
+              <button type="button" class="settings-row danger" id="more-clear-row" data-trigger="menu-clear" hidden>
+                <div class="row-text">
+                  <strong>불러온 데이터 지우기</strong>
+                  <small>이 브라우저에 저장된 엑셀 · 그룹 설정 삭제</small>
+                </div>
+                <span class="chev" aria-hidden="true">›</span>
+              </button>
+            </div>
+          </section>
+
+          <footer class="foot" id="foot"></footer>
+        </div>
       </div>
 
-      <section class="card" aria-labelledby="dep-title" id="deposit-card" hidden>
-        <div class="card-head">
-          <div>
-            <h2 id="dep-title">계좌별 입금</h2>
-            <p class="hint">입금내역 기준 · 음수는 출금 또는 다른 계좌로 이체 · 막대는 선택한 기간만 표시</p>
-          </div>
-        </div>
-        <div class="mini-kpis" id="dep-kpis"></div>
-        <div class="year-grid">
-          <div class="table-wrap"><table id="dep-table" class="data"></table></div>
-          <div>
-            <div class="legend" id="dep-legend"></div>
-            <div class="chart-box mid"><canvas id="dep-chart" aria-label="월별 계좌별 입금"></canvas></div>
-          </div>
-        </div>
-        <details id="dep-log">
-          <summary id="dep-log-summary"></summary>
-          <div class="table-wrap"><table id="dep-log-table" class="data"></table></div>
-        </details>
-      </section>
-
-      <section class="card" aria-labelledby="hold-title" id="sec-hold">
-        <div class="card-head">
-          <h2 id="hold-title">보유 종목</h2>
-          <div class="head-tools">
-            <span class="hint" id="hold-count"></span>
-            <button type="button" class="btn small-btn" id="hold-cols-btn" aria-haspopup="dialog">컬럼 설정</button>
-          </div>
-        </div>
-        <div class="group-toolbar" id="hold-toolbar" hidden>
-          <div class="seg small" id="hold-account-seg" role="group" aria-label="계좌 선택"></div>
-          <button type="button" class="btn primary" id="holding-add">+ 종목 추가</button>
-          <button type="button" class="btn" id="cash-edit">현금 수정</button>
-          <button type="button" class="btn" id="holding-photo">사진으로 업데이트</button>
-        </div>
-        <p class="empty-state" id="hold-empty" hidden></p>
-        <div class="table-wrap" id="hold-wrap"><table id="hold-table" class="data"></table></div>
-      </section>
-
-      <section class="card" aria-labelledby="watch-title" id="sec-watch">
-        <div class="card-head">
-          <div>
-            <h2 id="watch-title">관심 종목</h2>
-            <p class="hint">현재가 · 등락률은 지금 시세(미국은 주간 · 장전후 포함), 종가는 마지막으로 끝난 정규장 · ② 최신 정보 가져오기 때 갱신</p>
-          </div>
-          <span class="hint" id="watch-count"></span>
-        </div>
-        <div class="group-toolbar" id="watch-toolbar">
-          <div class="seg small chips" id="watch-group-seg" role="group" aria-label="관심 종목 그룹 (여러 개 선택)"></div>
-          <button type="button" class="btn primary" id="watch-add">+ 종목 추가</button>
-          <button type="button" class="btn" id="watch-group-add">+ 그룹</button>
-          <button type="button" class="btn" id="watch-group-edit">그룹 편집</button>
-          <button type="button" class="btn" id="watch-market-add" title="코스피 · 나스닥 · S&P500 · 다우존스 · 필라델피아 반도체 · 원/달러 · 원/엔 · 금">+ 시장 지표</button>
-        </div>
-        <p class="empty-state" id="watch-empty" hidden></p>
-        <div class="table-wrap" id="watch-wrap"><table id="watch-table" class="data"></table></div>
-      </section>
-
-      <footer class="foot" id="foot"></footer>
-    </div>
+      <!-- 모바일 / 폴드 접힘: 하단 5탭 바 -->
+      <nav class="bottom-nav" id="bottom-nav" aria-label="하단 탭 메뉴">
+        <button type="button" class="bnav-item active" data-tab="home">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>
+          <span>홈</span>
+        </button>
+        <button type="button" class="bnav-item" data-tab="holdings">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 10h18"/><path d="M7 15h4"/></svg>
+          <span>보유</span>
+        </button>
+        <button type="button" class="bnav-item" data-tab="watchlist">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 3 14.9 8.9 21.4 9.8 16.7 14.4 17.8 20.8 12 17.8 6.2 20.8 7.3 14.4 2.6 9.8 9.1 8.9 12 3"/></svg>
+          <span>관심</span>
+        </button>
+        <button type="button" class="bnav-item" data-tab="analytics">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12A9 9 0 1 1 12 3v9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/></svg>
+          <span>분석</span>
+        </button>
+        <button type="button" class="bnav-item" data-tab="more">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg>
+          <span>더보기</span>
+        </button>
+      </nav>
+      <!-- 동기화 메뉴 (topbar backdrop-filter 밖, PC 드롭다운 · 모바일 바텀시트) -->
+      <div class="menu-backdrop" id="menu-backdrop" hidden></div>
+      <div class="menu" id="sync-menu" role="menu" hidden>
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="menu-title">마이데이터 · 엑셀 동기화</div>
+        <button type="button" role="menuitem" id="menu-excel">
+          <span>① 엑셀 불러오기</span>
+          <small>Summary · 입금내역 · 보유종목 · 그룹 (브라우저 안에서만 읽음)</small>
+        </button>
+        <button type="button" role="menuitem" id="menu-sync">
+          <span>② 최신 정보 가져오기</span>
+          <small id="sync-state">NH 계좌 잔고 · 모든 종목 현재가</small>
+        </button>
+        <button type="button" role="menuitem" id="menu-photo">
+          <span>사진으로 계좌 업데이트</span>
+          <small>NH 나무 · 신한 SOL · 도미노 앱 캡처로 잔고 갱신</small>
+        </button>
+        <button type="button" role="menuitem" id="menu-export">
+          <span>③ 엑셀 업데이트</span>
+          <small id="export-state">보유종목 · 그룹 · 일별 / 월별 자산추이 저장, Summary 연결</small>
+        </button>
+        <button type="button" role="menuitem" id="instruments-btn">
+          <span>종목 목록 업데이트</span>
+          <small id="instruments-state">NH 국내 · 미국 종목 목록 최신화</small>
+        </button>
+        <button type="button" role="menuitem" id="menu-clear" class="danger">
+          <span>불러온 데이터 지우기</span>
+          <small>이 브라우저에 저장된 값 삭제</small>
+        </button>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
