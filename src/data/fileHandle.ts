@@ -13,13 +13,13 @@ export interface FileHandle {
 }
 
 type PickerOptions = { types: { description: string; accept: Record<string, string[]> }[] };
-const win = window as unknown as {
+const win = (typeof window === 'undefined' ? {} : window) as unknown as {
   showOpenFilePicker?: (o: PickerOptions & { multiple: boolean }) => Promise<FileHandle[]>;
   showSaveFilePicker?: (o: PickerOptions & { suggestedName?: string }) => Promise<FileHandle>;
 };
 export const XLSX_TYPES: PickerOptions['types'] = [{ description: '엑셀', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }];
-export const openPicker = win.showOpenFilePicker?.bind(window);
-export const savePicker = win.showSaveFilePicker?.bind(window);
+export const openPicker = typeof window === 'undefined' ? undefined : win.showOpenFilePicker?.bind(window);
+export const savePicker = typeof window === 'undefined' ? undefined : win.showSaveFilePicker?.bind(window);
 
 /**
  * 쓰기 권한 확인 → 없으면 요청 (크롬이 "이 파일 수정 허용?" 을 물음).
@@ -32,10 +32,16 @@ export async function ensureWritable(h: FileHandle): Promise<PermissionState> {
   return h.requestPermission({ mode: 'readwrite' });
 }
 
-// ─── IndexedDB 에 핸들 기억 ───
+// ─── IndexedDB 에 핸들 · 원본 바이트 기억 ───
 const DB = 'stock-dashboard';
 const STORE = 'handles';
 const KEY = 'excel';
+const BYTES_KEY = 'excel-bytes';
+
+/** .xlsx (ZIP) 시그니처(PK\x03\x04 또는 PK\x05\x06) 확인 — 0바이트/빈 파일 방어 */
+export function isZipBytes(bytes: Uint8Array | null | undefined): bytes is Uint8Array {
+  return Boolean(bytes && bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05));
+}
 
 function db(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -70,6 +76,28 @@ export async function rememberHandle(h: FileHandle | null): Promise<void> {
 export async function recallHandle(): Promise<FileHandle | null> {
   try {
     return ((await tx('readonly', (s) => s.get(KEY))) as FileHandle | undefined) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function rememberExcelBytes(bytes: Uint8Array | null, fileName?: string): Promise<void> {
+  try {
+    await tx<unknown>('readwrite', (s) =>
+      (bytes && isZipBytes(bytes) ? s.put({ name: fileName ?? '', bytes }, BYTES_KEY) : s.delete(BYTES_KEY)) as IDBRequest<unknown>,
+    );
+  } catch {
+    /* 기억하지 못해도 이번 화면에서는 동작 */
+  }
+}
+
+export async function recallExcelBytes(fileName?: string): Promise<Uint8Array | null> {
+  try {
+    const rec = (await tx('readonly', (s) => s.get(BYTES_KEY))) as { name?: string; bytes?: Uint8Array } | undefined;
+    if (!rec?.bytes) return null;
+    if (fileName && rec.name && rec.name !== fileName) return null;
+    const u8 = rec.bytes instanceof Uint8Array ? rec.bytes : new Uint8Array(rec.bytes);
+    return isZipBytes(u8) ? u8 : null;
   } catch {
     return null;
   }

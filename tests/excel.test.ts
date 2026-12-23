@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { strToU8, zipSync } from 'fflate';
 import { JSDOM } from 'jsdom';
 import { readWorkbook, type Workbook } from '../src/data/excel/xlsx';
+import { isZipBytes } from '../src/data/fileHandle';
 import { parseStockBook, serialToIso, toDate } from '../src/data/excel/parse';
 import { excelSnapshots, makeExcelModel } from '../src/data/excelModel';
 import { yearlyReturns } from '../src/domain/yearly';
@@ -139,5 +140,12 @@ describe('xlsx 읽기', () => {
     };
     const wb = readWorkbook(zipSync(files));
     expect(wb).toEqual({ 요약: { A1: '배당주', B1: 1234.5, C1: '미국배당', A2: '메모', B2: 2469 } });
+  });
+
+  it('isZipBytes는 0바이트·비ZIP 바이트를 거부하고 정상 xlsx ZIP만 통과시킨다', () => {
+    expect(isZipBytes(null)).toBe(false);
+    expect(isZipBytes(new Uint8Array(0))).toBe(false);
+    expect(isZipBytes(strToU8('not a zip file'))).toBe(false);
+    expect(isZipBytes(zipSync({ 'a.txt': strToU8('hi') }))).toBe(true);
   });
 });

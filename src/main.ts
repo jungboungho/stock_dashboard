@@ -75,7 +75,7 @@ import {
   type WatchItem,
 } from './data/watchlist';
 import { DUMMY_WATCHLIST } from './data/dummyWatchlist';
-import { ensureWritable, openPicker, recallHandle, rememberHandle, savePicker, writeErrorText, XLSX_TYPES, type FileHandle } from './data/fileHandle';
+import { ensureWritable, isZipBytes, openPicker, recallExcelBytes, recallHandle, rememberExcelBytes, rememberHandle, savePicker, writeErrorText, XLSX_TYPES, type FileHandle } from './data/fileHandle';
 import {
   COLUMNS_SETTING,
   COLUMNS_SETTING_NOTE,
@@ -171,8 +171,14 @@ async function main() {
   restoreTheme();
   dummyModel = makeDummyModel(await loadPortfolio(new DummyProvider()));
   excelBook = loadExcel();
-  // 새로고침 전에 고른 엑셀 파일 (같은 이름일 때만) → ③ 엑셀 업데이트가 다시 고르지 않고 저장
-  if (excelBook) void recallHandle().then((h) => (excelHandle = h && h.name === excelBook?.fileName ? h : null));
+  // 새로고침 전에 고른 엑셀 파일 · 원본 바이트 (같은 이름일 때만) → ③ 엑셀 업데이트가 다시 고르지 않고 저장
+  if (excelBook) {
+    const name = excelBook.fileName;
+    void recallHandle().then((h) => (excelHandle = h && h.name === name ? h : null));
+    void recallExcelBytes(name).then((b) => {
+      if (b && !excelBytes) excelBytes = b;
+    });
+  }
   buildControls();
   initPwa([$('install-btn'), $('more-install-row')], () => showNote('홈 화면에 앱으로 설치되었습니다.'));
   instrumentsLabel();
@@ -241,6 +247,7 @@ function importExcel(bytes: Uint8Array, fileName: string, handle: FileHandle | n
   excelBytes = bytes;
   excelHandle = handle;
   void rememberHandle(handle);
+  void rememberExcelBytes(bytes, fileName);
   holdAccount = 'ALL';
   // 엑셀의 그룹 시트가 기준 (샘플 데이터의 그룹과는 따로 저장)
   saveStore(MINE, storeFromGroups(book.groups));
@@ -281,8 +288,14 @@ async function pickExcel(mode: 'import' | 'export') {
 
 async function onPicked(bytes: Uint8Array, name: string, handle: FileHandle | null) {
   if (pendingPick === 'export') {
+    if (!isZipBytes(bytes)) {
+      showNote('선택한 파일이 비어 있거나 올바른 엑셀(.xlsx) 파일이 아닙니다. 지금 쓰는 주식.xlsx를 골라 주세요.', true);
+      return;
+    }
     excelBytes = bytes;
+    void rememberExcelBytes(bytes, excelBook?.fileName ?? name);
     excelHandle = handle;
+    if (handle) void rememberHandle(handle);
     await exportExcel();
     return;
   }
@@ -1623,6 +1636,7 @@ function confirmClearData() {
     excelBytes = null;
     excelHandle = null;
     void rememberHandle(null);
+    void rememberExcelBytes(null);
     setModel(dummyModel);
   });
 }
@@ -2006,21 +2020,23 @@ function showSaveChoices(reason: string) {
 }
 
 async function pickSaveTarget() {
-  if (!savePicker || !excelBook) return;
+  if (!savePicker || !excelBook || !pendingOut) return;
   try {
     const h = await savePicker({ suggestedName: excelBook.fileName, types: XLSX_TYPES });
-    excelHandle = h;
-    void rememberHandle(h);
-    if (pendingOut) {
-      await writeExcel(h, pendingOut);
-      pendingOut = null;
-      showNote(`${escapeHtml(h.name)}에 저장했습니다.`);
-      return;
+    await writeExcel(h, pendingOut);
+    const written = pendingOut;
+    pendingOut = null;
+    // 안드로이드 저장 핸들은 재읽기 시 0바이트일 수 있으므로 실제로 읽히는 경우에만 기억
+    const readable = await h
+      .getFile()
+      .then(async (f) => f.size >= 4 && isZipBytes(new Uint8Array(await f.slice(0, 4).arrayBuffer())))
+      .catch(() => false);
+    if (readable) {
+      excelHandle = h;
+      void rememberHandle(h);
     }
-    const file = await h.getFile();
-    if (!file.size) throw new Error('빈 파일입니다. 지금 쓰는 주식.xlsx 를 골라 주세요');
-    excelBytes = new Uint8Array(await file.arrayBuffer());
-    await exportExcel();
+    void rememberExcelBytes(written, excelBook.fileName);
+    showNote(`${h.name}에 저장했습니다.`);
   } catch (e) {
     const name = (e as DOMException)?.name;
     if (name === 'AbortError') {
@@ -2050,21 +2066,28 @@ async function exportExcel() {
     }
   }
   // 2) 저장 직전의 파일을 다시 읽는다 (그사이 입금내역을 고쳤어도 지우지 않도록)
-  let bytes = excelBytes;
+  //    단, 0바이트/손상된 핸들(예: 안드로이드 ACTION_CREATE_DOCUMENT 빈 파일)은 폐기하고 기억해 둔 원본을 사용
+  let bytes: Uint8Array | null = isZipBytes(excelBytes) ? excelBytes : null;
   if (excelHandle) {
     try {
-      bytes = new Uint8Array(await (await excelHandle.getFile()).arrayBuffer());
+      const fresh = new Uint8Array(await (await excelHandle.getFile()).arrayBuffer());
+      if (isZipBytes(fresh)) {
+        bytes = fresh;
+      } else {
+        excelHandle = null;
+        writable = false;
+        void rememberHandle(null);
+      }
     } catch {
       /* 못 읽으면 처음 불러온 내용 사용 */
     }
   }
   if (!bytes) {
-    // 새로고침해서 원본이 없음: 크롬 · 엣지는 '저장' 창으로 고르게 해 쓰기 권한까지 한 번에 받는다
-    if (savePicker && !excelHandle) {
-      void pickSaveTarget();
-      return;
-    }
-    showNote('새로고침해서 원본 파일이 메모리에 없습니다. 업데이트할 주식.xlsx를 골라 주세요.');
+    bytes = await recallExcelBytes(excelBook.fileName);
+    if (bytes) excelBytes = bytes;
+  }
+  if (!bytes) {
+    showNote('원본 엑셀 파일이 브라우저에 없어 한 번만 다시 골라 주세요. (한 번 불러두면 새로고침해도 자동 기억됩니다)');
     void pickExcel('export');
     return;
   }
@@ -2103,6 +2126,7 @@ async function exportExcel() {
       // 바로 저장하지 못함 (또는 일반 방식으로 연 파일): 조용히 내려받지 않고 저장할 곳을 고르게 한다
       pendingOut = out;
       excelBytes = out;
+      void rememberExcelBytes(out, book.fileName);
       book.groups = groups;
       book.monthlyValues = monthly;
       saveExcelLocal();
@@ -2114,6 +2138,7 @@ async function exportExcel() {
       where = `${book.fileName}을(를) 내려받았습니다. 구글 드라이브의 원본과 바꿔 주세요`;
     }
     excelBytes = out;
+    void rememberExcelBytes(out, book.fileName);
     book.groups = groups;
     book.monthlyValues = monthly;
     saveExcelLocal();
