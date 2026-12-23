@@ -120,7 +120,11 @@ export function excelAccountSnapshots(book: ExcelBook, accounts: string[], today
     }
   }
   const cols = book.depositAccounts.map((a, i) => (pick.has(a) ? i : -1)).filter((i) => i >= 0);
-  const principalAt = (date: string) => sum(book.deposits.filter((d) => d.date <= date).map((d) => sum(cols.map((i) => d.amounts[i] ?? 0))));
+  // 입금내역 첫 줄('~23/2/9' 같은 누적 기초 원금)이 Summary 첫 달(2023-01)보다 늦게 적혀 있으면 첫 달 시작으로 정렬
+  const firstMonth = book.months[0]?.month;
+  const effectiveDate = (d: (typeof book.deposits)[number], idx: number) =>
+    idx === 0 && firstMonth && firstMonth < d.date.slice(0, 7) ? `${firstMonth}-01` : d.date;
+  const principalAt = (date: string) => sum(book.deposits.filter((d, idx) => effectiveDate(d, idx) <= date).map((d) => sum(cols.map((i) => d.amounts[i] ?? 0))));
 
   const out: DailySnapshot[] = [];
   let prevValue = 0;

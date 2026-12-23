@@ -300,6 +300,19 @@ describe('계좌별 자산 추이', () => {
       ['2026-10-31', 58],
       ['2026-11-05', 70],
     ]);
+
+    // 입금내역 첫 누적 잔고('~23/2/9')가 Summary 첫 달(2023-01)보다 늦어도 2023-01 원금에 반영되어 TWR 왜곡 방지
+    again.months = [{ month: '2023-01', flows: [100, 0], endValue: 90 }];
+    again.deposits = [{ date: '2023-02-09', amounts: [100, 0] }];
+    again.monthlyAccounts = { '2023-01': { 종합: 90 }, '2023-02': { 종합: 99 } };
+    again.dailyLog = [];
+    again.holdings = emptyHoldings();
+    const aligned = excelAccountSnapshots(again, ['종합'], '2023-03-31');
+    expect(aligned.map((x) => [x.date, x.principal, x.value])).toEqual([
+      ['2023-01-31', 100, 90],
+      ['2023-02-28', 100, 99],
+    ]);
+    expect(aligned[1].twr).toBeCloseTo(99 / 90 - 1, 10);
   });
 });
 
