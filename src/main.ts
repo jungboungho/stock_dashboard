@@ -1509,14 +1509,17 @@ function confirmClearData() {
 let syncing = false;
 let quoting = false;
 const LIVE_KEY = 'stock-dashboard:live:v1';
-const LIVE_SLEEP_MS = 1_000;
-const LIVE_ERR_SLEEP_MS = 3_000;
+const LIVE_YIELD_MS = 50;
+const LIVE_MIN_CYCLE_MS = 500;
+const LIVE_SLOT_MS = 210;
+const LIVE_PAUSE_POLL_MS = 1_000;
+const LIVE_ERR_SLEEP_MS = 2_000;
 const LIVE_IDLE_SLEEP_MS = 30_000;
 const CLOSED_FRESH_MS = 5 * 60_000;
 const LIVE_SAVE_INTERVAL_MS = 10_000;
 type QuoteScope = 'holdings' | 'watchlist';
 type VisibleQuoteReq = { scope: QuoteScope; targets: { code: string; currency: Currency }[]; includeFx: boolean };
-/** 실시간 연속 시세 갱신: 기본값 ON (완료 후 1초 대기 → 재갱신). OFF 면 화면 진입 시 1회만 갱신 */
+/** 실시간 연속 시세 갱신: 기본값 ON (초당 5건 페이싱 기준 최소 주기만 맞춰 즉시 재갱신). OFF 면 화면 진입 시 1회만 */
 let liveMode = (() => {
   try {
     return localStorage.getItem(LIVE_KEY) !== '0';
@@ -1655,7 +1658,7 @@ async function runLiveLoop(gen: number, continuous: boolean) {
   while (gen === liveGen) {
     if (!canRunLiveTick()) {
       if (!continuous || !liveMode || document.hidden || !isQuoteTab(activeTab)) return;
-      await sleepForLoop(gen, LIVE_SLEEP_MS);
+      await sleepForLoop(gen, LIVE_PAUSE_POLL_MS);
       continue;
     }
     // 1회차(tick === 0)에는 장 마감 종목도 최신화(5분 내 미조회 시), 2회차부터는 장 운영 중인 종목만 연속 갱신
@@ -1666,6 +1669,7 @@ async function runLiveLoop(gen: number, continuous: boolean) {
       await sleepForLoop(gen, LIVE_IDLE_SLEEP_MS);
       continue;
     }
+    const started = Date.now();
     const ok = await executeLiveQuote(req);
     tick += 1;
     if (gen !== liveGen) return;
@@ -1675,7 +1679,15 @@ async function runLiveLoop(gen: number, continuous: boolean) {
       continue; // 조회 중 탭 · 필터가 바뀌었으면 대기 없이 새 대상 즉시 조회
     }
     if (!continuous || !liveMode) return;
-    await sleepForLoop(gen, ok ? LIVE_SLEEP_MS : LIVE_ERR_SLEEP_MS);
+    if (!ok) {
+      await sleepForLoop(gen, LIVE_ERR_SLEEP_MS);
+      continue;
+    }
+    // Worker 내부가 이미 초당 5건(210ms)으로 페이싱하므로 고정 sleep 없이 최소 주기(>=500ms, 종목수×210ms)만 보장
+    const callCount = req.targets.length + (req.includeFx ? 1 : 0);
+    const minCycle = Math.max(LIVE_MIN_CYCLE_MS, callCount * LIVE_SLOT_MS);
+    const wait = Math.max(LIVE_YIELD_MS, minCycle - (Date.now() - started));
+    await sleepForLoop(gen, wait);
   }
 }
 
@@ -1759,7 +1771,7 @@ async function runSync() {
     btn.textContent = '최신 정보 가져오기';
     if (liveMode && isQuoteTab(activeTab) && !document.hidden) {
       const gen = liveGen;
-      void sleepForLoop(gen, LIVE_SLEEP_MS).then(() => {
+      void sleepForLoop(gen, LIVE_MIN_CYCLE_MS).then(() => {
         if (gen === liveGen && liveMode && !document.hidden) startTabQuotes(true);
       });
     }
