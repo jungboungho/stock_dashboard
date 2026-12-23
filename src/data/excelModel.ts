@@ -91,21 +91,33 @@ export function excelSnapshots(book: ExcelBook, today: ISODate): DailySnapshot[]
 
 /**
  * 고른 계좌들만의 자산 추이.
- * 평가금은 계좌별로 기록된 날(일별 자산추이 + 지금 보유종목)만 알 수 있고,
- * 원금은 입금내역의 그 계좌 열을 날짜까지 더한다.
+ *  - 일별 기록(일별 자산추이 + 지금 보유종목)이 있는 달은 그 날짜들을 그대로 쓰고,
+ *  - 없는 과거 달은 '월별 자산추이' 시트의 계좌별 기말자산을 월말 값으로 쓴다.
+ *  - 원금은 입금내역의 그 계좌 열을 날짜까지 더한다.
  */
 export function excelAccountSnapshots(book: ExcelBook, accounts: string[], today: ISODate): DailySnapshot[] {
   const pick = new Set(accounts);
   const points = new Map<string, number>();
+  const dailyMonths = new Set<string>();
   for (const d of book.dailyLog ?? []) {
     if (d.date > today || !accounts.some((a) => a in d.accounts)) continue;
     points.set(d.date, sum(accounts.map((a) => d.accounts[a] ?? 0)));
+    dailyMonths.add(d.date.slice(0, 7));
+  }
+  for (const [ym, ma] of Object.entries(book.monthlyAccounts ?? {})) {
+    if (dailyMonths.has(ym)) continue;
+    const end = monthEnd(ym);
+    if (end > today) continue;
+    if (!accounts.some((a) => a in ma)) continue;
+    points.set(end, sum(accounts.map((a) => ma[a] ?? 0)));
   }
   const h = book.holdings;
   if (h.asOf && (h.rows.length || h.cash.length)) {
     const live = h.asOf.slice(0, 10) > today ? today : h.asOf.slice(0, 10);
     const t = accountTotals(h, bookUsdKrw(book));
-    points.set(live, sum(accounts.map((a) => (t[a] ? t[a].value + t[a].cash : 0))));
+    if (accounts.some((a) => a in t)) {
+      points.set(live, sum(accounts.map((a) => (t[a] ? t[a].value + t[a].cash : 0))));
+    }
   }
   const cols = book.depositAccounts.map((a, i) => (pick.has(a) ? i : -1)).filter((i) => i >= 0);
   const principalAt = (date: string) => sum(book.deposits.filter((d) => d.date <= date).map((d) => sum(cols.map((i) => d.amounts[i] ?? 0))));
@@ -168,6 +180,7 @@ export function makeExcelModel(book: ExcelBook, today: ISODate = new Date().toIS
     get trendAccounts() {
       const set = new Set(book.depositAccounts);
       for (const d of book.dailyLog) for (const a of Object.keys(d.accounts)) set.add(a);
+      for (const ma of Object.values(book.monthlyAccounts ?? {})) for (const a of Object.keys(ma)) set.add(a);
       for (const r of book.holdings.rows) set.add(r.account);
       return [...set];
     },

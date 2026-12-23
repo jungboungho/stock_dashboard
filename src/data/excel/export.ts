@@ -114,6 +114,26 @@ export function buildExportSheets(book: ExcelBook, groups: ExcelGroup[], today =
 
   const dailyMonths = new Set(book.dailyLog.map((d) => d.date.slice(0, 7)));
   if (h.asOf && (h.rows.length || h.cash.length)) dailyMonths.add(h.asOf.slice(0, 7));
+  // 월별 계좌별 기말자산: 일별 기록이 있는 달은 그달 마지막 일별 기록(또는 최신 보유종목)으로, 없으면 기존 monthlyAccounts 보존
+  const dailyAccountByMonth = new Map<string, Record<string, number>>();
+  for (const d of book.dailyLog) dailyAccountByMonth.set(d.date.slice(0, 7), d.accounts);
+  if (h.asOf && (h.rows.length || h.cash.length)) {
+    const liveMonth = h.asOf.slice(0, 7);
+    const liveAccounts: Record<string, number> = {};
+    for (const [a, t] of Object.entries(accountTotals(h, usdKrw))) liveAccounts[a] = round(t.value + t.cash);
+    dailyAccountByMonth.set(liveMonth, liveAccounts);
+  }
+  const monthlyAccKnown = [...book.depositAccounts];
+  for (const a of accountCols) if (!monthlyAccKnown.includes(a)) monthlyAccKnown.push(a);
+  for (const ma of Object.values(book.monthlyAccounts ?? {})) {
+    for (const a of Object.keys(ma)) if (!monthlyAccKnown.includes(a)) monthlyAccKnown.push(a);
+  }
+  const monthlyAccountCols = monthlyAccKnown.filter(
+    (a) =>
+      [...dailyAccountByMonth.values()].some((m) => a in m) ||
+      Object.values(book.monthlyAccounts ?? {}).some((m) => a in m),
+  );
+
   const ytd = new Map<string, number>();
   for (const y of yearlyReturns(snaps, book.yearStarts, snaps.at(-1)?.date ?? today)) for (const m of y.months) ytd.set(m.date.slice(0, 7), m.ytd);
   const lastOfMonth = new Map<string, (typeof snaps)[number]>();
@@ -123,11 +143,18 @@ export function buildExportSheets(book: ExcelBook, groups: ExcelGroup[], today =
     lastOfMonth.set(m, s);
     flowOfMonth.set(m, (flowOfMonth.get(m) ?? 0) + s.netFlow);
   }
+  const allMonths = [...new Set([...lastOfMonth.keys(), ...Object.keys(book.monthlyAccounts ?? {})])].sort();
   let prevTwr = 0;
-  const monthlyRows = [...lastOfMonth].map(([m, s]) => {
+  const monthlyRows = allMonths.map((m) => {
+    const s = lastOfMonth.get(m);
+    const ma = dailyAccountByMonth.get(m) ?? book.monthlyAccounts?.[m] ?? {};
+    const accCells = monthlyAccountCols.map((a) => (a in ma ? round(ma[a]) : null));
+    if (!s) {
+      return [m, null, null, null, null, null, null, null, '계좌별', ...accCells];
+    }
     const monthReturn = (1 + s.twr) / (1 + prevTwr) - 1;
     prevTwr = s.twr;
-    return [m, round(s.value), round(flowOfMonth.get(m) ?? 0), round(s.principal), round(s.profit), round(s.simpleReturn, 4), round(monthReturn, 4), ytd.has(m) ? round(ytd.get(m)!, 4) : null, dailyMonths.has(m) ? `일별 ${s.date}` : 'Summary'];
+    return [m, round(s.value), round(flowOfMonth.get(m) ?? 0), round(s.principal), round(s.profit), round(s.simpleReturn, 4), round(monthReturn, 4), ytd.has(m) ? round(ytd.get(m)!, 4) : null, dailyMonths.has(m) ? `일별 ${s.date}` : 'Summary', ...accCells];
   });
 
   return [
@@ -166,8 +193,8 @@ export function buildExportSheets(book: ExcelBook, groups: ExcelGroup[], today =
     },
     {
       name: MONTHLY_SHEET,
-      widths: [9, 15, 14, 15, 15, 9, 9, 9, 16],
-      rows: [['월', '기말자산(원)', '순입금(원)', '투자원금(원)', '수익금(원)', '수익률', '월 수익률', '연초대비', '기준'], ...monthlyRows],
+      widths: [9, 15, 14, 15, 15, 9, 9, 9, 16, ...monthlyAccountCols.map(() => 14)],
+      rows: [['월', '기말자산(원)', '순입금(원)', '투자원금(원)', '수익금(원)', '수익률', '월 수익률', '연초대비', '기준', ...monthlyAccountCols], ...monthlyRows],
     },
   ];
 }

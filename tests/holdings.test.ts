@@ -267,6 +267,40 @@ describe('계좌별 자산 추이', () => {
     expect(s[1].twr).toBeCloseTo(210 / (180 + 10) - 1, 10);
     expect(excelAccountSnapshots(book, ['IRP'], '2026-11-30')).toEqual([]); // 기록 없는 계좌
   });
+
+  it('월별 자산추이 계좌별 열: 엑셀 왕복 보존 및 일별 기록 없는 과거 달의 계좌별 추이 포함', async () => {
+    const { excelAccountSnapshots } = await import('../src/data/excelModel');
+    const src = baseXlsx();
+    const book = parseStockBook(readWorkbook(src), 'test.xlsx');
+    book.monthlyAccounts = {
+      '2026-09': { 종합: 105, ISA: 55 },
+      '2026-10': { 종합: 112, ISA: 58 },
+      '2026-08': { 종합: 95 }, // Summary 기말자산이 없는 과거 달 (계좌별 열만 존재)
+    };
+    book.dailyLog = [{ date: '2026-11-05', total: 190, accounts: { 종합: 120, ISA: 70 } }];
+    const out = upsertSheets(src, buildExportSheets(book, [], '2026-11-30'));
+    const again = parseStockBook(readWorkbook(out), 'test.xlsx');
+    expect(again.monthlyValues).toEqual({ '2026-09': 160, '2026-10': 170, '2026-11': 190 }); // 2026-08 null 은 monthlyValues 에서 제외
+    expect(again.monthlyAccounts).toEqual({
+      '2026-08': { 종합: 95 },
+      '2026-09': { 종합: 105, ISA: 55 },
+      '2026-10': { 종합: 112, ISA: 58 },
+      '2026-11': { 종합: 120, ISA: 70 },
+    });
+    const jong = excelAccountSnapshots(again, ['종합'], '2026-11-30');
+    expect(jong.map((x) => [x.date, x.value])).toEqual([
+      ['2026-08-31', 95],
+      ['2026-09-30', 105],
+      ['2026-10-31', 112],
+      ['2026-11-05', 120],
+    ]);
+    const isa = excelAccountSnapshots(again, ['ISA'], '2026-11-30');
+    expect(isa.map((x) => [x.date, x.value])).toEqual([
+      ['2026-09-30', 55],
+      ['2026-10-31', 58],
+      ['2026-11-05', 70],
+    ]);
+  });
 });
 
 describe('등락률', () => {

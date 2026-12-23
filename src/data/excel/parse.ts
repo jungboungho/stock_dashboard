@@ -65,6 +65,8 @@ export interface ExcelBook {
   dividends: DividendEntry[];
   /** '월별 자산추이' 시트의 월 → 기말자산 (원). Summary 기말자산이 빈 달에 쓴다 */
   monthlyValues: Record<string, number>;
+  /** '월별 자산추이' 시트의 월 → 계좌별 기말자산 (원). 일별 기록이 없는 과거 달의 계좌별 자산 추이에 쓴다 */
+  monthlyAccounts?: Record<string, Record<string, number>>;
   /** 동기화로 확인한 NH 계좌 (끝자리 · 대시보드 이름, 이름 없으면 null) → ③ 엑셀 업데이트 때 '설정' 시트에 줄 추가 */
   nhAccounts?: { suffix: string; name: string | null }[];
   /** '관심종목' 시트 */
@@ -85,6 +87,7 @@ export function upgradeBook(raw: unknown): ExcelBook | null {
     dividends: b.dividends ?? [],
     watchlist: b.watchlist ?? emptyWatchlist(),
     monthlyValues: b.monthlyValues ?? {},
+    monthlyAccounts: b.monthlyAccounts ?? {},
   };
 }
 
@@ -326,6 +329,7 @@ export function parseStockBook(book: Workbook, fileName = '주식.xlsx'): ExcelB
     dividends: parseDividends(book, holdings.usdKrw ?? usdKrw),
     watchlist: parseWatchlist(book),
     monthlyValues: parseMonthly(book),
+    monthlyAccounts: parseMonthlyAccounts(book),
   };
 }
 
@@ -511,12 +515,31 @@ export function parseWatchlist(book: Workbook): Watchlist {
   return w;
 }
 
+/** 월별 자산추이에서 계좌 열이 아닌 머리글 */
+export const MONTHLY_METRICS = ['월', '기말자산(원)', '순입금(원)', '투자원금(원)', '수익금(원)', '수익률', '월 수익률', '연초대비', '기준'];
+
 export function parseMonthly(book: Workbook): Record<string, number> {
   const out: Record<string, number> = {};
   for (const r of table(findSheet(book, MONTHLY_SHEET), ['월', '기말자산(원)'])) {
     const month = toMonth(r['월']);
     const v = num(r['기말자산(원)']);
     if (month && v !== undefined) out[month] = v;
+  }
+  return out;
+}
+
+/** '월별 자산추이' 시트의 계좌별 기말자산 (원) */
+export function parseMonthlyAccounts(book: Workbook): Record<string, Record<string, number>> {
+  const out: Record<string, Record<string, number>> = {};
+  for (const r of table(findSheet(book, MONTHLY_SHEET), ['월', '기말자산(원)'])) {
+    const month = toMonth(r['월']);
+    if (!month) continue;
+    const accounts: Record<string, number> = {};
+    for (const [k, v] of Object.entries(r)) {
+      const n = num(v);
+      if (!MONTHLY_METRICS.includes(k) && n !== undefined) accounts[k] = n;
+    }
+    if (Object.keys(accounts).length) out[month] = accounts;
   }
   return out;
 }
