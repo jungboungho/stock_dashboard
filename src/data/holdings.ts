@@ -179,10 +179,12 @@ export function quoteTargets(h: HoldingsState, apiAccounts: string[]): { code: s
   return [...seen].map(([code, currency]) => ({ code, currency }));
 }
 
-/** 빠른 시세 갱신(POST /quotes) 대상: NH 계좌 포함 모든 보유 종목 */
-export function allHoldingQuoteTargets(h: HoldingsState): { code: string; currency: Currency }[] {
+/** 빠른 시세 갱신(POST /quotes) 대상: 계좌 필터(선택)에 해당하는 보유 종목 */
+export function allHoldingQuoteTargets(h: HoldingsState, accountFilter?: (account: string) => boolean): { code: string; currency: Currency }[] {
   const seen = new Map<string, Currency>();
-  for (const r of h.rows) if (r.code) seen.set(r.code, r.currency);
+  for (const r of h.rows) {
+    if (r.code && (!accountFilter || accountFilter(r.account))) seen.set(r.code, r.currency);
+  }
   return [...seen].map(([code, currency]) => ({ code, currency }));
 }
 

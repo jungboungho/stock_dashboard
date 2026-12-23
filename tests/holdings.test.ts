@@ -298,6 +298,7 @@ describe('경량 시세(POST /quotes) · 개선된 NH 호출', () => {
       { code: 'TSLA', currency: 'USD' },
       { code: '360750', currency: 'KRW' },
     ]);
+    expect(allHoldingQuoteTargets(h, (acc) => acc === '종합')).toEqual([{ code: 'TSLA', currency: 'USD' }]);
 
     const next = applyQuotes(h, {
       asOf: '2026-12-23T12:00:00Z',
