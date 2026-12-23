@@ -57,14 +57,15 @@ export function yearlyReturns(snaps: DailySnapshot[], yearStarts: YearStart[] = 
     const denom = start + flow;
     const profit = end - start - flow;
 
-    // 월별 곡선: 전년 12월 스냅샷이 있거나, 그해에 처음 시작한 경우에만 의미가 있다
+    // 월별 곡선: 전년 12월 스냅샷이 있거나, 그해에 처음 시작한 경우 (중간 월 시작 계좌 포함)
     const months: YearMonthPoint[] = [];
     const decBefore = before && before.date >= `${year - 1}-12-01`;
-    if (decBefore || (baseIsInYear && base!.date.slice(5, 7) === '01')) {
+    if (decBefore || baseIsInYear) {
       const monthStart = decBefore ? (override?.start ?? before!.value) : base!.value;
+      const firstM = decBefore ? 1 : Number(base!.date.slice(5, 7));
       let cum = 0;
       let idx = 0;
-      for (let m = 1; m <= 12; m++) {
+      for (let m = firstM; m <= 12; m++) {
         const mKey = `${year}-${String(m).padStart(2, '0')}`;
         let last: DailySnapshot | undefined;
         while (idx < afterBase.length && afterBase[idx].date.slice(0, 7) <= mKey) {
@@ -72,9 +73,11 @@ export function yearlyReturns(snaps: DailySnapshot[], yearStarts: YearStart[] = 
           last = afterBase[idx];
           idx++;
         }
-        if (baseIsInYear && m === 1 && !last) last = base;
+        if (baseIsInYear && m === firstM && !last) last = base;
         if (!last) continue;
-        months.push({ month: m, date: last.date, value: last.value, ytd: last.value / (monthStart + cum) - 1 });
+        const d = monthStart + cum;
+        if (d <= 0) continue;
+        months.push({ month: m, date: last.date, value: last.value, ytd: last.value / d - 1 });
       }
     }
 

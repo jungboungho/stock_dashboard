@@ -13,6 +13,12 @@ export const bookUsdKrw = (book: ExcelBook) => book.holdings.usdKrw ?? book.usdK
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
+/** 입금내역 첫 줄('~23/2/9' 같은 누적 기초 원금)이 Summary 첫 달(2023-01)보다 늦게 적혀 있으면 첫 달 시작으로 정렬 */
+function effectiveDepositDate(book: ExcelBook, d: ExcelBook['deposits'][number], idx: number): ISODate {
+  const firstMonth = book.months[0]?.month;
+  return idx === 0 && firstMonth && firstMonth < d.date.slice(0, 7) ? `${firstMonth}-01` : d.date;
+}
+
 /**
  * 자산 추이 스냅샷.
  *  - 일별 기록(일별 자산추이 시트 + 지금 보유종목 합계)이 있는 달은 그 날짜들을 그대로 쓴다
@@ -37,8 +43,16 @@ export function excelSnapshots(book: ExcelBook, today: ISODate): DailySnapshot[]
   const monthly = book.monthlyValues ?? {};
   const todayMonth = today.slice(0, 7);
   const months = [...new Set([...summary.keys(), ...byMonth.keys(), ...Object.keys(monthly)])].filter((m) => m <= todayMonth).sort();
-  const depositsIn = (month: string, upTo: string) => sum(book.deposits.filter((d) => d.date.startsWith(month) && d.date <= upTo).map((d) => sum(d.amounts)));
-  const hasDeposits = (month: string) => book.deposits.some((d) => d.date.startsWith(month));
+  const depositsIn = (month: string, upTo: string) =>
+    sum(
+      book.deposits
+        .filter((d, idx) => {
+          const dt = effectiveDepositDate(book, d, idx);
+          return dt.startsWith(month) && dt <= upTo;
+        })
+        .map((d) => sum(d.amounts)),
+    );
+  const hasDeposits = (month: string) => book.deposits.some((d, idx) => effectiveDepositDate(book, d, idx).startsWith(month));
 
   const out: DailySnapshot[] = [];
   let principal = 0;
@@ -120,11 +134,7 @@ export function excelAccountSnapshots(book: ExcelBook, accounts: string[], today
     }
   }
   const cols = book.depositAccounts.map((a, i) => (pick.has(a) ? i : -1)).filter((i) => i >= 0);
-  // 입금내역 첫 줄('~23/2/9' 같은 누적 기초 원금)이 Summary 첫 달(2023-01)보다 늦게 적혀 있으면 첫 달 시작으로 정렬
-  const firstMonth = book.months[0]?.month;
-  const effectiveDate = (d: (typeof book.deposits)[number], idx: number) =>
-    idx === 0 && firstMonth && firstMonth < d.date.slice(0, 7) ? `${firstMonth}-01` : d.date;
-  const principalAt = (date: string) => sum(book.deposits.filter((d, idx) => effectiveDate(d, idx) <= date).map((d) => sum(cols.map((i) => d.amounts[i] ?? 0))));
+  const principalAt = (date: string) => sum(book.deposits.filter((d, idx) => effectiveDepositDate(book, d, idx) <= date).map((d) => sum(cols.map((i) => d.amounts[i] ?? 0))));
 
   const out: DailySnapshot[] = [];
   let prevValue = 0;

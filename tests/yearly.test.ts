@@ -39,6 +39,18 @@ describe('yearlyReturns (스냅샷만으로 계산)', () => {
     expect(r[1]).toMatchObject({ start: 1350, flow: 150 });
   });
 
+  it('중간 월에 시작한 계좌도 시작 월부터 월별 곡선을 그린다', () => {
+    const mid = [
+      snap('2024-03-31', 1000, 1000),
+      snap('2024-06-30', 1100, 0),
+      snap('2024-12-31', 1250, 0),
+    ];
+    const r = yearlyReturns(mid, [], '2024-12-31');
+    expect(r[0].months.map((m) => m.month)).toEqual([3, 6, 12]);
+    expect(r[0].months[0].ytd).toBeCloseTo(0);
+    expect(r[0].months[2].ytd).toBeCloseTo(0.25);
+  });
+
   it('데이터가 없으면 빈 목록', () => {
     expect(yearlyReturns([], [], '2025-01-01')).toEqual([]);
   });

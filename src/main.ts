@@ -132,6 +132,8 @@ let state: State;
 let snaps: DailySnapshot[] = [];
 /** 자산 추이에서 고른 계좌 (비어 있으면 전체) */
 let trendAccounts: string[] = [];
+/** 연도별 수익률에서 고른 계좌 (비어 있으면 전체) */
+let yearAccounts: string[] = [];
 let dimColorOrder: Record<string, string[]> = {};
 const charts: { trend?: TrendCharts; compare?: AnyChart; donut?: AnyChart; div?: AnyChart; ytd?: AnyChart; dep?: AnyChart } = {};
 
@@ -1028,9 +1030,33 @@ function compareTable(a: PeriodStats, b: PeriodStats) {
 
 // ─── 연도별 수익률 ───────────────────────────────────────────
 
+function renderYearAccounts() {
+  const list = model.trendAccounts ?? [];
+  const row = $('year-accounts-row');
+  row.hidden = !list.length || !model.accountSnapshots;
+  yearAccounts = yearAccounts.filter((a) => list.includes(a));
+  if (row.hidden) return;
+  const box = $('year-accounts');
+  box.innerHTML = [{ id: '', label: '전체 계좌' }, ...list.map((a) => ({ id: a, label: a }))]
+    .map((i) => `<button type="button" data-acc="${escapeHtml(i.id)}" aria-pressed="${i.id ? yearAccounts.includes(i.id) : !yearAccounts.length}">${escapeHtml(i.label)}</button>`)
+    .join('');
+  box.onclick = (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-acc]');
+    if (!b) return;
+    const a = b.dataset.acc!;
+    if (!a) yearAccounts = [];
+    else yearAccounts = yearAccounts.includes(a) ? yearAccounts.filter((x) => x !== a) : [...yearAccounts, a];
+    if (yearAccounts.length === list.length) yearAccounts = [];
+    renderYearly();
+  };
+}
+
 function renderYearly() {
-  const rows = yearlyReturns(snaps, state.accountKey === 'ALL' ? model.yearStarts : undefined, model.asOf);
-  const goal = model.goal;
+  renderYearAccounts();
+  const useAccounts = yearAccounts.length > 0 && !!model.accountSnapshots;
+  const ySnaps = useAccounts ? model.accountSnapshots!(yearAccounts) : snaps;
+  const rows = yearlyReturns(ySnaps, !useAccounts && state.accountKey === 'ALL' ? model.yearStarts : undefined, model.asOf);
+  const goal = useAccounts ? null : model.goal;
   const maxAbs = Math.max(0.0001, ...rows.map((r) => Math.abs(r.returnRate)));
   $('year-table').innerHTML = `<thead><tr><th>연도</th><th>연초 자산</th><th>연중 순입금</th><th>연말 자산</th><th>손익</th><th>연초대비 수익률</th>${goal !== null ? '<th>목표 대비</th>' : ''}</tr></thead>
     <tbody>${[...rows]
