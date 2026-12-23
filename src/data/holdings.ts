@@ -188,6 +188,32 @@ export function allHoldingQuoteTargets(h: HoldingsState, accountFilter?: (accoun
   return [...seen].map(([code, currency]) => ({ code, currency }));
 }
 
+function seoulClock(now: Date): { weekday: number; minutes: number } {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(now)
+      .map((p) => [p.type, p.value]),
+  );
+  const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.weekday);
+  return { weekday, minutes: Number(parts.hour) * 60 + Number(parts.minute) };
+}
+
+/**
+ * 연속 실시간 루프에서 반복 조회할 장 운영 시간 여부 (KST 기준).
+ *  - 국내 주식(KRW) · 코스피: 평일 08:00 ~ 20:05 (KRX + NXT 통합 시세 + 마감 버퍼 5분)
+ *  - KRX 금현물(GOLD:KRX): 평일 08:55 ~ 15:35
+ *  - 해외 주식(USD) · 해외 지수 · 환율(FX:*): 야간/24시간 움직이므로 계속 조회
+ */
+export function isLiveMovable(code: string, currency: Currency, now = new Date()): boolean {
+  const { weekday, minutes } = seoulClock(now);
+  const isWeekday = weekday >= 1 && weekday <= 5;
+  if (code === 'GOLD:KRX') return isWeekday && minutes >= 8 * 60 + 55 && minutes < 15 * 60 + 35;
+  if (code === 'IDX:KOSPI') return isWeekday && minutes >= 8 * 60 && minutes < 20 * 60 + 5;
+  if (code.startsWith('IDX:') || code.startsWith('FX:')) return true;
+  if (currency === 'KRW') return isWeekday && minutes >= 8 * 60 && minutes < 20 * 60 + 5;
+  return true;
+}
+
 /** 빠른 시세 갱신 결과만 보유 종목에 반영 (수량 · 매입금액 · 현금 · 계좌 목록은 그대로 유지) */
 export function applyQuotes(h: HoldingsState, res: QuotesResult): HoldingsState {
   const changes = res.changes ?? {};

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { strToU8, unzipSync, zipSync } from 'fflate';
 import { JSDOM } from 'jsdom';
-import { allHoldingQuoteTargets, applyQuotes, applySync, emptyHoldings, holdingsTotal, quoteTargets, removeHolding, setCash, toPositions, upsertHolding, type HoldingRow } from '../src/data/holdings';
+import { allHoldingQuoteTargets, applyQuotes, applySync, emptyHoldings, holdingsTotal, isLiveMovable, quoteTargets, removeHolding, setCash, toPositions, upsertHolding, type HoldingRow } from '../src/data/holdings';
 import { upsertSheets } from '../src/data/excel/write';
 import { readWorkbook } from '../src/data/excel/xlsx';
 import { parseStockBook, summaryEndCells } from '../src/data/excel/parse';
@@ -299,6 +299,17 @@ describe('경량 시세(POST /quotes) · 개선된 NH 호출', () => {
       { code: '360750', currency: 'KRW' },
     ]);
     expect(allHoldingQuoteTargets(h, (acc) => acc === '종합')).toEqual([{ code: 'TSLA', currency: 'USD' }]);
+
+    // 장 운영 시간 필터 (KST 기준): 국내 주식 08:00~20:05 평일, 금현물 08:55~15:35 평일, 미국/환율 상시
+    expect(isLiveMovable('360750', 'KRW', new Date('2026-12-23T07:59:00+09:00'))).toBe(false);
+    expect(isLiveMovable('360750', 'KRW', new Date('2026-12-23T08:00:00+09:00'))).toBe(true);
+    expect(isLiveMovable('360750', 'KRW', new Date('2026-12-23T20:04:00+09:00'))).toBe(true);
+    expect(isLiveMovable('360750', 'KRW', new Date('2026-12-23T20:05:00+09:00'))).toBe(false);
+    expect(isLiveMovable('360750', 'KRW', new Date('2026-12-26T12:00:00+09:00'))).toBe(false); // 토요일
+    expect(isLiveMovable('GOLD:KRX', 'KRW', new Date('2026-12-23T15:30:00+09:00'))).toBe(true);
+    expect(isLiveMovable('GOLD:KRX', 'KRW', new Date('2026-12-23T15:36:00+09:00'))).toBe(false);
+    expect(isLiveMovable('TSLA', 'USD', new Date('2026-12-23T21:30:00+09:00'))).toBe(true);
+    expect(isLiveMovable('FX:USDKRW', 'KRW', new Date('2026-12-23T21:30:00+09:00'))).toBe(true);
 
     const next = applyQuotes(h, {
       asOf: '2026-12-23T12:00:00Z',

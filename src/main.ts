@@ -7,7 +7,7 @@ import { parseStockBook, parseSyncSettings, settingValue, summaryEndCells, upgra
 import { readWorkbook } from './data/excel/xlsx';
 import { upsertSheets } from './data/excel/write';
 import { buildExportSheets, groupsForExport, monthlyFromSheets, settingsWithNhAccounts, summaryLinkCells, upsertDaily } from './data/excel/export';
-import { accountTotals, allHoldingQuoteTargets, applyQuotes, applySync, holdingKey, removeHolding, setCash, upsertHolding, type HoldingRow, type HoldingsState } from './data/holdings';
+import { accountTotals, allHoldingQuoteTargets, applyQuotes, applySync, holdingKey, isLiveMovable, removeHolding, setCash, upsertHolding, type HoldingRow, type HoldingsState } from './data/holdings';
 import { checkProxy, fetchQuotes, fetchSync, loadSyncSettings, normalizeUrl, saveSyncSettings } from './data/sync';
 import type { DashboardData, Position } from './data/model';
 import { periodStats, rebasedReturns, summarizeDividends, type PeriodStats } from './domain/portfolio';
@@ -1511,6 +1511,8 @@ let quoting = false;
 const LIVE_KEY = 'stock-dashboard:live:v1';
 const LIVE_SLEEP_MS = 1_000;
 const LIVE_ERR_SLEEP_MS = 3_000;
+const LIVE_IDLE_SLEEP_MS = 30_000;
+const CLOSED_FRESH_MS = 5 * 60_000;
 const LIVE_SAVE_INTERVAL_MS = 10_000;
 type QuoteScope = 'holdings' | 'watchlist';
 type VisibleQuoteReq = { scope: QuoteScope; targets: { code: string; currency: Currency }[]; includeFx: boolean };
@@ -1528,6 +1530,8 @@ let liveTimer: number | null = null;
 let pendingRestart = false;
 let liveDirtySave = false;
 let lastLiveSaveAt = 0;
+/** 장 마감 종목의 최근 조회 시각 (마감 후 한 번 받았으면 연속 루프에서 중복 호출 생략) */
+const closedFetchedAt = new Map<string, number>();
 
 const isQuoteTab = (tab: AppTab) => tab === 'home' || tab === 'holdings' || tab === 'watchlist';
 
@@ -1560,13 +1564,25 @@ function canRunLiveTick(): boolean {
   return !dialogOpen && !menuOpen;
 }
 
-/** 현재 탭 · 선택한 계좌/그룹에 실제로 화면에 보이는 종목만 조회 대상으로 추린다 */
-function visibleQuoteRequest(tab: AppTab): VisibleQuoteReq | null {
+/**
+ * 현재 탭 · 선택한 계좌/그룹에 실제로 화면에 보이는 종목 중 조회할 대상을 추린다.
+ *  - 장 운영 중인 종목은 매 틱 포함
+ *  - 장 마감 종목(평일 08:00~20:05 외 국내 주식 등)은 첫 1회만 포함하고, 최근 5분 내 이미 받았으면 연속 루프에서 생략
+ */
+function visibleQuoteRequest(tab: AppTab, liveOnly: boolean): VisibleQuoteReq | null {
   if (!excelBook || !isQuoteTab(tab)) return null;
+  const now = new Date();
+  const nowMs = now.getTime();
+  const shouldFetch = (code: string, currency: Currency) => {
+    if (isLiveMovable(code, currency, now)) return true;
+    if (liveOnly) return false;
+    const prev = closedFetchedAt.get(code) ?? 0;
+    return nowMs - prev >= CLOSED_FRESH_MS;
+  };
   if (tab === 'watchlist') {
     const visible = watchItemsIn(excelBook.watchlist, watchGroups);
     const seen = new Map<string, Currency>();
-    for (const item of visible) if (item.code) seen.set(item.code, item.currency);
+    for (const item of visible) if (item.code && shouldFetch(item.code, item.currency)) seen.set(item.code, item.currency);
     const targets = [...seen].map(([code, currency]) => ({ code, currency }));
     return targets.length ? { scope: 'watchlist', targets, includeFx: false } : null;
   }
@@ -1575,9 +1591,10 @@ function visibleQuoteRequest(tab: AppTab): VisibleQuoteReq | null {
     if (tab === 'holdings' && holdAccount !== 'ALL' && account !== holdAccount) return false;
     return true;
   };
-  const targets = allHoldingQuoteTargets(excelBook.holdings, matchAccount);
+  const allTargets = allHoldingQuoteTargets(excelBook.holdings, matchAccount);
+  const targets = allTargets.filter((t) => shouldFetch(t.code, t.currency));
   const includeFx =
-    targets.some((t) => t.currency === 'USD') ||
+    allTargets.some((t) => t.currency === 'USD') ||
     excelBook.holdings.cash.some((c) => c.currency === 'USD' && c.amount > 0 && matchAccount(c.account));
   return targets.length || includeFx ? { scope: 'holdings', targets, includeFx } : null;
 }
@@ -1604,6 +1621,10 @@ async function executeLiveQuote(req: VisibleQuoteReq): Promise<boolean> {
   try {
     const res = await fetchQuotes(settings, req.targets, req.includeFx);
     if (!excelBook || syncing) return false;
+    const fetchedNow = Date.now();
+    for (const t of req.targets) {
+      if (!isLiveMovable(t.code, t.currency) && res.prices[t.code] > 0) closedFetchedAt.set(t.code, fetchedNow);
+    }
     if (req.scope === 'watchlist') {
       excelBook.watchlist = applyWatchQuotes(excelBook.watchlist, res);
       liveDirtySave = true;
@@ -1630,18 +1651,27 @@ async function executeLiveQuote(req: VisibleQuoteReq): Promise<boolean> {
 }
 
 async function runLiveLoop(gen: number, continuous: boolean) {
+  let tick = 0;
   while (gen === liveGen) {
     if (!canRunLiveTick()) {
       if (!continuous || !liveMode || document.hidden || !isQuoteTab(activeTab)) return;
       await sleepForLoop(gen, LIVE_SLEEP_MS);
       continue;
     }
-    const req = visibleQuoteRequest(activeTab);
-    if (!req) return;
+    // 1회차(tick === 0)에는 장 마감 종목도 최신화(5분 내 미조회 시), 2회차부터는 장 운영 중인 종목만 연속 갱신
+    const req = visibleQuoteRequest(activeTab, tick > 0);
+    if (!req) {
+      if (!continuous || !liveMode) return;
+      // 보이는 종목이 모두 장 마감(예: 야간 국내 전용 계좌)이면 30초마다 개장 여부만 확인
+      await sleepForLoop(gen, LIVE_IDLE_SLEEP_MS);
+      continue;
+    }
     const ok = await executeLiveQuote(req);
+    tick += 1;
     if (gen !== liveGen) return;
     if (pendingRestart) {
       pendingRestart = false;
+      tick = 0;
       continue; // 조회 중 탭 · 필터가 바뀌었으면 대기 없이 새 대상 즉시 조회
     }
     if (!continuous || !liveMode) return;
@@ -1765,6 +1795,9 @@ async function runSyncOnce() {
     for (const a of res.accounts) if (a.suffix) seen.set(a.suffix, a.name);
     for (const u of res.unmapped ?? []) if (!seen.get(u.suffix)) seen.set(u.suffix, null);
     book.nhAccounts = [...seen].map(([suffix, name]) => ({ suffix, name }));
+    const syncedNow = Date.now();
+    for (const r of next.rows) if (r.code && !isLiveMovable(r.code, r.currency)) closedFetchedAt.set(r.code, syncedNow);
+    for (const w of book.watchlist.items) if (w.code && !isLiveMovable(w.code, w.currency)) closedFetchedAt.set(w.code, syncedNow);
     holdingsChanged(next);
     const apiNames = res.accounts.map((a) => a.name);
     const priced = new Set(next.rows.filter((r) => !apiNames.includes(r.account) && r.code && res.prices[r.code]).map((r) => r.code)).size;
