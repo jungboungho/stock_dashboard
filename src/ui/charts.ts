@@ -365,23 +365,45 @@ export interface YtdSeries {
   year: number;
   color: string;
   points: { month: number; ytd: number; date: string }[];
+  /** focus: 올해(또는 선택한 연도) 굵게 강조 · context: 비교 연도 옅게 */
+  emphasis?: 'focus' | 'context';
+}
+
+function withAlpha(color: string, alpha: number): string {
+  const c = color.trim();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c);
+  if (hex) {
+    const h = hex[1].length === 3 ? hex[1].split('').map((x) => x + x).join('') : hex[1];
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i.exec(c);
+  if (rgb) return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${alpha})`;
+  return c;
 }
 
 export function renderYtd(canvas: HTMLCanvasElement, series: YtdSeries[], goal: number | null, prev?: AnyChart): AnyChart {
   prev?.destroy();
   const labels = Array.from({ length: 12 }, (_, i) => `${i + 1}월`);
-  const datasets: any[] = series.map((s) => ({
-    label: `${s.year}년`,
-    data: labels.map((_, i) => s.points.find((p) => p.month === i + 1)?.ytd ?? null),
-    borderColor: s.color,
-    backgroundColor: s.color,
-    borderWidth: 2,
-    pointRadius: 3,
-    pointHoverRadius: 5,
-    pointBorderColor: token('--surface'),
-    pointBorderWidth: 1.5,
-    spanGaps: true,
-  }));
+  const datasets: any[] = series.map((s) => {
+    const isContext = s.emphasis === 'context';
+    const lineColor = isContext ? withAlpha(s.color, 0.48) : s.color;
+    return {
+      label: `${s.year}년`,
+      data: labels.map((_, i) => s.points.find((p) => p.month === i + 1)?.ytd ?? null),
+      borderColor: lineColor,
+      backgroundColor: lineColor,
+      borderWidth: isContext ? 1.6 : 3,
+      pointRadius: isContext ? 2 : 3.5,
+      pointHoverRadius: isContext ? 4.5 : 5.5,
+      pointBorderColor: token('--surface'),
+      pointBorderWidth: isContext ? 1 : 1.5,
+      order: isContext ? 1 : 0,
+      spanGaps: true,
+    };
+  });
   if (goal !== null) {
     datasets.push({
       label: `목표 ${pctSigned(goal, 0)}`,

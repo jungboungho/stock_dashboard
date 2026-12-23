@@ -272,7 +272,10 @@
             <div class="year-grid">
               <div class="table-wrap"><table id="year-table" class="data"></table></div>
               <div>
-                <div class="legend" id="ytd-legend"></div>
+                <div class="ytd-toolbar" id="ytd-toolbar">
+                  <div class="seg small" id="ytd-preset" role="group" aria-label="표시 연도 범위" hidden></div>
+                  <div class="legend ytd-chips" id="ytd-legend" role="group" aria-label="연도 선택"></div>
+                </div>
                 <div class="chart-box mid"><canvas id="ytd-chart" aria-label="연도별 연초 대비 수익률 추이"></canvas></div>
                 <p class="hint" id="ytd-note"></p>
               </div>

@@ -134,6 +134,12 @@ let snaps: DailySnapshot[] = [];
 let trendAccounts: string[] = [];
 /** 연도별 수익률에서 고른 계좌 (비어 있으면 전체) */
 let yearAccounts: string[] = [];
+type YearPreset = '3y' | '5y' | 'all' | 'custom';
+/** 연도별 수익률 차트 표시 범위 (기본: 최근 3년) */
+let yearPreset: YearPreset = '3y';
+let selectedYears = new Set<number>();
+/** 강조할 연도 (null 이면 진행 중/가장 최근 연도) */
+let focusYear: number | null = null;
 let dimColorOrder: Record<string, string[]> = {};
 const charts: { trend?: TrendCharts; compare?: AnyChart; donut?: AnyChart; div?: AnyChart; ytd?: AnyChart; dep?: AnyChart } = {};
 
@@ -1051,6 +1057,15 @@ function renderYearAccounts() {
   };
 }
 
+function visibleChartYears(available: number[]): number[] {
+  if (!available.length) return [];
+  if (yearPreset === '3y') return available.slice(-3);
+  if (yearPreset === '5y') return available.slice(-5);
+  if (yearPreset === 'all') return available;
+  const picked = available.filter((y) => selectedYears.has(y));
+  return picked.length ? picked : available.slice(-3);
+}
+
 function renderYearly() {
   renderYearAccounts();
   const useAccounts = yearAccounts.length > 0 && !!model.accountSnapshots;
@@ -1058,11 +1073,21 @@ function renderYearly() {
   const rows = yearlyReturns(ySnaps, !useAccounts && state.accountKey === 'ALL' ? model.yearStarts : undefined, model.asOf);
   const goal = useAccounts ? null : model.goal;
   const maxAbs = Math.max(0.0001, ...rows.map((r) => Math.abs(r.returnRate)));
-  $('year-table').innerHTML = `<thead><tr><th>연도</th><th>연초 자산</th><th>연중 순입금</th><th>연말 자산</th><th>손익</th><th>연초대비 수익률</th>${goal !== null ? '<th>목표 대비</th>' : ''}</tr></thead>
+
+  const withMonths = rows.filter((r) => r.months.length);
+  const availYears = withMonths.map((r) => r.year);
+  const shownYears = visibleChartYears(availYears);
+  const shownSet = new Set(shownYears);
+  const defaultFocus = withMonths.find((r) => r.inProgress)?.year ?? shownYears.at(-1) ?? null;
+  if (focusYear !== null && !shownSet.has(focusYear)) focusYear = null;
+  const activeFocus = focusYear ?? defaultFocus;
+
+  const tableEl = $('year-table');
+  tableEl.innerHTML = `<thead><tr><th>연도</th><th>연초 자산</th><th>연중 순입금</th><th>연말 자산</th><th>손익</th><th>연초대비 수익률</th>${goal !== null ? '<th>목표 대비</th>' : ''}</tr></thead>
     <tbody>${[...rows]
       .reverse()
       .map(
-        (r) => `<tr>
+        (r) => `<tr data-year="${r.year}" class="${r.year === focusYear ? 'year-focus' : ''}" title="누르면 이 연도 곡선을 강조합니다">
           <td><b>${r.year}</b>${r.inProgress ? ' <span class="chip">진행 중</span>' : ''}</td>
           <td>${wonShort(r.start)}</td>
           <td>${r.flow ? (r.flow > 0 ? '+' : '') + wonShort(r.flow) : '-'}</td>
@@ -1073,20 +1098,88 @@ function renderYearly() {
         </tr>`,
       )
       .join('')}</tbody>`;
+  tableEl.onclick = (e) => {
+    const tr = (e.target as HTMLElement).closest<HTMLTableRowElement>('tr[data-year]');
+    if (!tr) return;
+    const y = Number(tr.dataset.year);
+    if (!availYears.includes(y)) return;
+    if (focusYear === y) {
+      focusYear = null;
+    } else {
+      focusYear = y;
+      if (!shownSet.has(y)) {
+        selectedYears = new Set([...shownYears, y]);
+        yearPreset = 'custom';
+      }
+    }
+    renderYearly();
+  };
 
-  const withMonths = rows.filter((r) => r.months.length);
+  // 최근 3년 / 5년 / 전체 프리셋 (4개년 이상일 때만 표시)
+  const presetEl = $('ytd-preset');
+  presetEl.hidden = availYears.length <= 3;
+  if (!presetEl.hidden) {
+    const presets: { id: YearPreset; label: string }[] = [
+      { id: '3y', label: '최근 3년' },
+      ...(availYears.length > 5 ? [{ id: '5y' as const, label: '최근 5년' }] : []),
+      { id: 'all', label: `전체 ${availYears.length}년` },
+    ];
+    segButtons(presetEl, presets, (id) => {
+      yearPreset = id as YearPreset;
+      selectedYears = new Set(visibleChartYears(availYears));
+      focusYear = null;
+      renderYearly();
+    });
+    pressed(presetEl, yearPreset === 'custom' ? null : yearPreset);
+  }
+
   const allYears = rows.map((r) => r.year);
   const colorOf = (y: number) => {
     const i = allYears.indexOf(y);
     return i >= 0 && i < 8 ? token(`--series-${i + 1}`) : token('--series-other');
   };
-  const series = withMonths.map((r) => ({ year: r.year, color: colorOf(r.year), points: r.months }));
-  $('ytd-legend').innerHTML =
-    series.map((s) => `<span class="item"><span class="swatch line" style="background:${s.color}"></span>${s.year}년</span>`).join('') +
+  const shownRows = withMonths.filter((r) => shownSet.has(r.year));
+  const series = shownRows.map((r) => ({
+    year: r.year,
+    color: colorOf(r.year),
+    points: r.months,
+    emphasis: (shownRows.length <= 1 || r.year === activeFocus ? 'focus' : 'context') as 'focus' | 'context',
+  }));
+
+  const legendEl = $('ytd-legend');
+  legendEl.innerHTML =
+    withMonths
+      .map((r) => {
+        const on = shownSet.has(r.year);
+        const focused = on && r.year === activeFocus;
+        return `<button type="button" class="year-chip${focused ? ' focused' : ''}" data-y="${r.year}" aria-pressed="${on}" title="${on ? '누르면 차트에서 숨김' : '누르면 차트에 표시'}"><span class="swatch line" style="background:${colorOf(r.year)}"></span>${r.year}년</button>`;
+      })
+      .join('') +
     (goal !== null ? `<span class="item"><span class="swatch line dashed"></span>목표 ${pct(goal, 0)}</span>` : '');
+  legendEl.onclick = (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-y]');
+    if (!b) return;
+    const y = Number(b.dataset.y);
+    const next = new Set(shownYears);
+    if (next.has(y)) {
+      if (next.size <= 1) return; // 최소 1개 연도는 유지
+      next.delete(y);
+      if (focusYear === y) focusYear = null;
+    } else {
+      next.add(y);
+    }
+    selectedYears = next;
+    yearPreset = next.size === availYears.length ? 'all' : 'custom';
+    renderYearly();
+  };
+
   charts.ytd = renderYtd($<HTMLCanvasElement>('ytd-chart'), series, goal, charts.ytd);
   const noMonthly = rows.filter((r) => !r.months.length).map((r) => r.year);
-  $('ytd-note').textContent = noMonthly.length ? `${noMonthly.join(', ')}년은 월별 자산 기록이 없어 연간 수익률만 표에 표시합니다.` : '';
+  $('ytd-note').textContent = noMonthly.length
+    ? `${noMonthly.join(', ')}년은 월별 자산 기록이 없어 연간 수익률만 표에 표시합니다.`
+    : availYears.length > 1
+      ? `${activeFocus}년 선을 굵게 강조했습니다 · 연도 칩으로 표시 ON/OFF, 표 행을 누르면 해당 연도를 강조합니다.`
+      : '';
 }
 
 // ─── 계좌별 입금 ─────────────────────────────────────────────

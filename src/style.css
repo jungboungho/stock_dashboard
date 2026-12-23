@@ -815,6 +815,51 @@ input[type='date'] {
   height: 3px;
   border-radius: 2px;
 }
+.ytd-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.ytd-chips {
+  gap: 6px;
+  margin: 0;
+  align-items: center;
+}
+.year-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+.year-chip:hover {
+  background: var(--surface-2);
+}
+.year-chip[aria-pressed='false'] {
+  opacity: 0.42;
+  background: transparent;
+  color: var(--text-muted);
+}
+.year-chip.focused {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 700;
+}
+#year-table tbody tr[data-year] {
+  cursor: pointer;
+}
+#year-table tbody tr.year-focus td {
+  background: var(--accent-soft);
+}
 
 .chart-stack {
   display: flex;
