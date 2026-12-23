@@ -406,6 +406,61 @@ h3 {
   }
 }
 
+.live-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.live-btn:hover {
+  background: var(--surface-2);
+  color: var(--text-primary);
+}
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  opacity: 0.45;
+  flex: none;
+}
+.live-btn[aria-pressed='true'] {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #059669;
+}
+[data-theme='dark'] .live-btn[aria-pressed='true'] {
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.35);
+  color: #34d399;
+}
+.live-btn[aria-pressed='true'] .live-dot {
+  background: #10b981;
+  opacity: 1;
+  animation: live-pulse 1.8s ease-in-out infinite;
+}
+@keyframes live-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
 .install-btn {
   padding: 6px 10px !important;
   font-size: 12px !important;
@@ -1752,7 +1807,8 @@ th.drop-target {
 @media (prefers-reduced-motion: reduce) {
   .dialog,
   .menu,
-  .icon-btn.spinning svg {
+  .icon-btn.spinning svg,
+  .live-btn[aria-pressed='true'] .live-dot {
     animation: none;
   }
 }

@@ -143,6 +143,15 @@ export interface SyncAccount {
   cash: CashRow[];
 }
 
+export interface QuotesResult {
+  asOf: string;
+  usdKrw: number | null;
+  prices: Record<string, number>;
+  changes?: Record<string, number>;
+  closes?: Record<string, { close: number; date: string | null; change: number | null }>;
+  warnings: string[];
+}
+
 export interface SyncResult {
   asOf: string;
   usdKrw: number | null;
@@ -168,6 +177,31 @@ export function quoteTargets(h: HoldingsState, apiAccounts: string[]): { code: s
   const seen = new Map<string, Currency>();
   for (const r of h.rows) if (r.code && !apiAccounts.includes(r.account)) seen.set(r.code, r.currency);
   return [...seen].map(([code, currency]) => ({ code, currency }));
+}
+
+/** 빠른 시세 갱신(POST /quotes) 대상: NH 계좌 포함 모든 보유 종목 */
+export function allHoldingQuoteTargets(h: HoldingsState): { code: string; currency: Currency }[] {
+  const seen = new Map<string, Currency>();
+  for (const r of h.rows) if (r.code) seen.set(r.code, r.currency);
+  return [...seen].map(([code, currency]) => ({ code, currency }));
+}
+
+/** 빠른 시세 갱신 결과만 보유 종목에 반영 (수량 · 매입금액 · 현금 · 계좌 목록은 그대로 유지) */
+export function applyQuotes(h: HoldingsState, res: QuotesResult): HoldingsState {
+  const changes = res.changes ?? {};
+  const closes = res.closes ?? {};
+  const rows = h.rows.map((r) => {
+    if (!r.code) return r;
+    const price = res.prices[r.code];
+    const c = closes[r.code];
+    return {
+      ...r,
+      ...(price > 0 ? { price } : {}),
+      ...(changes[r.code] !== undefined ? { change: changes[r.code] } : {}),
+      ...(c ? { close: c.close, closeChange: c.change } : {}),
+    };
+  });
+  return { ...h, asOf: res.asOf, rows, usdKrw: res.usdKrw ?? h.usdKrw };
 }
 
 export function applySync(h: HoldingsState, res: SyncResult): HoldingsState {

@@ -1,8 +1,9 @@
-import { buildSync, parseAccountMap, type Currency, type LedgerStore, type TokenStore } from './nh';
+import { buildQuotes, buildSync, parseAccountMap, type Currency, type LedgerStore, type TokenStore } from './nh';
 
 // 중계 서버 공통 처리 (Cloudflare Worker · 로컬 개발 서버가 같이 씀)
 //  GET  /health  → 설정된 계좌 이름 (NH 호출 없음)
-//  POST /sync    → { quotes: [{code, currency}] } → SyncResult
+//  POST /sync    → { quotes: [{code, currency}] } → SyncResult (계좌 잔고 · 배당 · 시세 전체)
+//  POST /quotes  → { quotes: [{code, currency}], includeFx?: boolean } → QuotesResult (경량 시세 전용)
 //  GET  /instruments/<m_new_stock|m_gtsstock>.mst → NH 종목 마스터 그대로 전달
 //  GET  /instruments  → 공유 종목 목록 (없으면 404)
 //  PUT  /instruments  → 공유 종목 목록 저장 (브라우저가 마스터를 해석해 올림)
@@ -64,6 +65,12 @@ export async function handle(req: Request, rawEnv: ProxyEnv, tokens: TokenStore,
   try {
     if (req.method === 'GET' && path === '/health') {
       return json({ ok: true, accounts: parseAccountMap(env.NH_ACCOUNTS ?? '').map((a) => a.name) });
+    }
+    if (req.method === 'POST' && path === '/quotes') {
+      const body = (await req.json().catch(() => ({}))) as { quotes?: { code: string; currency: Currency }[]; includeFx?: boolean };
+      const quotes = (body.quotes ?? []).filter((q) => q && typeof q.code === 'string' && (q.currency === 'KRW' || q.currency === 'USD')).slice(0, 120);
+      const result = await buildQuotes({ appKey: env.NH_APP_KEY, appSecret: env.NH_APP_SECRET, accounts: '', tokens }, quotes, Boolean(body.includeFx));
+      return json(result);
     }
     if (req.method === 'POST' && path === '/sync') {
       const body = (await req.json().catch(() => ({}))) as { quotes?: { code: string; currency: Currency }[]; accountMap?: Record<string, string> };

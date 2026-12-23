@@ -1,5 +1,5 @@
 import type { Currency } from '../types';
-import type { HoldingsState, SyncResult } from './holdings';
+import type { HoldingsState, QuotesResult, SyncResult } from './holdings';
 import { quoteTargets } from './holdings';
 
 /**
@@ -61,6 +61,11 @@ async function request<T>(s: SyncSettings, path: string, body?: unknown): Promis
 
 export async function checkProxy(s: SyncSettings): Promise<{ accounts: string[] }> {
   return request(s, '/health');
+}
+
+/** 경량 시세 전용 조회 (잔고 · 배당 생략, Worker 내부 병렬 파이프라이닝) */
+export async function fetchQuotes(s: SyncSettings, quotes: { code: string; currency: Currency }[], includeFx = false): Promise<QuotesResult> {
+  return request<QuotesResult>(s, '/quotes', { quotes, includeFx });
 }
 
 /** NH 계좌 잔고 + 나머지 계좌 종목의 현재가 */

@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { strToU8, unzipSync, zipSync } from 'fflate';
 import { JSDOM } from 'jsdom';
-import { applySync, emptyHoldings, holdingsTotal, quoteTargets, removeHolding, setCash, toPositions, upsertHolding, type HoldingRow } from '../src/data/holdings';
+import { allHoldingQuoteTargets, applyQuotes, applySync, emptyHoldings, holdingsTotal, quoteTargets, removeHolding, setCash, toPositions, upsertHolding, type HoldingRow } from '../src/data/holdings';
 import { upsertSheets } from '../src/data/excel/write';
 import { readWorkbook } from '../src/data/excel/xlsx';
 import { parseStockBook, summaryEndCells } from '../src/data/excel/parse';
 import { buildExportSheets, monthlyFromSheets, summaryLinkCells, upsertDaily } from '../src/data/excel/export';
 import { excelSnapshots } from '../src/data/excelModel';
-import { buildSync, mapGbStock, type TokenStore } from '../proxy/src/nh';
+import { buildQuotes, buildSync, mapGbStock, type TokenStore } from '../proxy/src/nh';
 
 globalThis.DOMParser = new JSDOM().window.DOMParser as unknown as typeof DOMParser;
 
@@ -284,5 +284,140 @@ describe('등락률', () => {
     const by = Object.fromEntries(next.rows.map((r) => [`${r.account}:${r.code}`, r.change ?? null]));
     expect(by).toEqual({ 'ISA:360750': 0.0235, '연금1:458730': null, '종합:TLT': -0.0016 });
     expect(toPositions(next, 1350).find((p) => p.key === 'TLT')?.change).toBe(-0.0016);
+  });
+});
+
+describe('경량 시세(POST /quotes) · 개선된 NH 호출', () => {
+  it('applyQuotes: 모든 계좌의 현재가 · 등락률 · 종가 · 환율만 갱신하고 수량 · 원가 · 현금은 유지한다', () => {
+    let h = upsertHolding(emptyHoldings(), row({ account: '종합', code: 'TSLA', name: '테슬라', currency: 'USD', quantity: 5, avgPrice: 200, price: 210, costKRW: 1_350_000 }));
+    h = upsertHolding(h, row({ account: 'ISA', code: '360750', quantity: 10, avgPrice: 20_000, price: 22_000 }));
+    h = setCash(h, '종합', 'USD', 50);
+    h = { ...h, syncedAt: '2026-12-23T01:00:00Z', syncedAccounts: ['종합'], usdKrw: 1350 };
+
+    expect(allHoldingQuoteTargets(h)).toEqual([
+      { code: 'TSLA', currency: 'USD' },
+      { code: '360750', currency: 'KRW' },
+    ]);
+
+    const next = applyQuotes(h, {
+      asOf: '2026-12-23T12:00:00Z',
+      usdKrw: 1340,
+      prices: { TSLA: 225, '360750': 23_000 },
+      changes: { TSLA: 0.015, '360750': -0.005 },
+      closes: { TSLA: { close: 220, date: '20261222', change: 0.01 } },
+      warnings: [],
+    });
+    expect(next.asOf).toBe('2026-12-23T12:00:00Z');
+    expect(next.syncedAt).toBe('2026-12-23T01:00:00Z');
+    expect(next.syncedAccounts).toEqual(['종합']);
+    expect(next.usdKrw).toBe(1340);
+    expect(next.cash).toEqual([{ account: '종합', currency: 'USD', amount: 50 }]);
+    const tsla = next.rows.find((r) => r.code === 'TSLA')!;
+    expect(tsla).toMatchObject({ quantity: 5, avgPrice: 200, costKRW: 1_350_000, price: 225, change: 0.015, close: 220, closeChange: 0.01 });
+  });
+
+  it('buildQuotes: 미국 current 의 normal_trdprc 로 period 생략, 환율 KRW 중복 호출 제거, 잔고 API 미호출', async () => {
+    const calls: { path: string; iem: string }[] = [];
+    const fake = (async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      const body = JSON.parse(String(init?.body ?? '{}')).Input_0 ?? {};
+      calls.push({ path, iem: String(body.iem_cd ?? '') });
+      if (path === '/gbstock/quote/v1/current') {
+        return new Response(
+          JSON.stringify({
+            rsp_msg: '조회완료',
+            Output_0: {
+              iem_cd: body.iem_cd,
+              trdprc: 250.5,
+              pctchng: '1.20',
+              netchng_cls: '2',
+              marketperiod_cls: '0',
+              trade_date: '20261222',
+              normal_trdprc: 247.5,
+              normal_pctchng: '0.85',
+              normal_netchng_cls: '5',
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (path === '/gbstock/quote/v1/symbolIndexFxPeriod') {
+        const val = body.iem_cd === 'KRW' ? 1340 : 155;
+        return new Response(
+          JSON.stringify({
+            rsp_msg: '조회완료',
+            Output_0: { ovrs_prpr: val, prdy_ctrt: '0.10', prdy_vrss_sign: '2' },
+            Output_1: [
+              { bsop_date: '20261223', ovrs_prpr: val },
+              { bsop_date: '20261222', ovrs_prpr: val - 1 },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ rsp_msg: '조회완료', Output_0: [] }), { status: 200 });
+    }) as typeof fetch;
+    const tokens: TokenStore = { get: async () => ({ access_token: 't', expires_at: Date.now() / 1000 + 3600 }), set: async () => {} };
+    const res = await buildQuotes(
+      { appKey: 'k', appSecret: 's', accounts: '', tokens, fetch: fake, intervalMs: 0 },
+      [
+        { code: 'TSLA', currency: 'USD' },
+        { code: 'FX:JPYKRW', currency: 'KRW' },
+      ],
+      true,
+      new Date('2026-12-23T12:00:00Z'),
+    );
+    expect(calls.some((c) => c.path === '/gbstock/quote/v1/period')).toBe(false);
+    expect(calls.some((c) => c.path.includes('balance') || c.path.includes('acctinfo'))).toBe(false);
+    expect(calls.filter((c) => c.path === '/gbstock/quote/v1/symbolIndexFxPeriod' && c.iem === 'KRW')).toHaveLength(1);
+    expect(res.prices.TSLA).toBe(250.5);
+    expect(res.changes.TSLA).toBeCloseTo(0.012, 10);
+    expect(res.closes.TSLA).toEqual({ close: 247.5, date: '20261222', change: -0.0085 });
+    expect(res.usdKrw).toBe(1340);
+    expect(res.prices['FX:JPYKRW']).toBeCloseTo((1 / 155) * 1340 * 100, 6);
+  });
+
+  it('잔고 연속조회(cts) 와 HTTP 429 재시도(토큰 재발급 없음)를 정상 처리한다', async () => {
+    let page = 0;
+    let hit429 = false;
+    let tokenCalls = 0;
+    const fake = (async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path === '/oauth2/token') {
+        tokenCalls += 1;
+        return new Response(JSON.stringify({ access_token: 't', expires_in: 86400 }), { status: 200 });
+      }
+      if (path === '/n2/acctinfo') {
+        if (!hit429) {
+          hit429 = true;
+          return new Response(JSON.stringify({ rsp_msg: '유량 초과' }), { status: 429 });
+        }
+        return new Response(JSON.stringify({ rsp_msg: '조회가 완료되었습니다.', Output_0: [{ acct_no: '11100001234', acct_type: '01' }] }), { status: 200 });
+      }
+      if (path === '/krstock/inquiry/v1/balance') {
+        const cts = new Headers(init?.headers).get('cts');
+        page += 1;
+        if (!cts) {
+          return new Response(
+            JSON.stringify({ rsp_msg: '연속조회', Output_0: { dca: 0 }, Output_1: [{ iem_cd: '005930', iem_nm: '삼성전자', itg_bnc_qty: 1, phs_pr: 70000, now_pr: 71000 }] }),
+            { status: 200, headers: { cts_flag: 'Y', cts: 'PAGE2' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ rsp_msg: '조회가 완료되었습니다.', Output_0: { dca: 5000 }, Output_1: [{ iem_cd: '000660', iem_nm: 'SK하이닉스', itg_bnc_qty: 2, phs_pr: 150000, now_pr: 160000 }] }),
+          { status: 200, headers: { cts_flag: 'N', cts: 'PAGE2' } },
+        );
+      }
+      if (path === '/krstock/quote/v1/currentDaily') {
+        return new Response(JSON.stringify({ rsp_msg: '조회가 완료되었습니다.', Output_0: [{ bsop_date: '26/12/23', stck_clpr: 71000 }, { bsop_date: '26/12/22', stck_clpr: 70000 }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ rsp_msg: '조회가 완료되었습니다.', Output_0: {} }), { status: 200 });
+    }) as typeof fetch;
+    const tokens: TokenStore = { get: async () => ({ access_token: 't', expires_at: Date.now() / 1000 + 3600 }), set: async () => {} };
+    const res = await buildSync({ appKey: 'k', appSecret: 's', accounts: '1234:종합', tokens, fetch: fake, intervalMs: 0 }, []);
+    expect(tokenCalls).toBe(0);
+    expect(page).toBe(2);
+    expect(res.accounts[0].rows.map((r) => r.code).sort()).toEqual(['000660', '005930']);
+    expect(res.accounts[0].cash).toEqual([{ account: '종합', currency: 'KRW', amount: 5000 }]);
   });
 });

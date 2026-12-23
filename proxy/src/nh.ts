@@ -57,6 +57,15 @@ export interface LedgerStore {
   get(): Promise<string | null>;
   put(value: string): Promise<void>;
 }
+export interface QuotesResult {
+  asOf: string;
+  usdKrw: number | null;
+  prices: Record<string, number>;
+  changes: Record<string, number>;
+  closes: Record<string, { close: number; date: string | null; change: number | null }>;
+  warnings: string[];
+}
+
 export interface SyncResult {
   asOf: string;
   usdKrw: number | null;
@@ -108,8 +117,9 @@ export function parseAccountMap(spec: string): { suffix: string; name: string }[
 }
 
 export class NhClient {
-  private last = 0;
+  private nextSlot = 0;
   private token: string | null = null;
+  private tokenPromise: Promise<string> | null = null;
   private readonly f: typeof fetch;
 
   constructor(private readonly cfg: NhConfig) {
@@ -117,18 +127,34 @@ export class NhClient {
     this.f = cfg.fetch ?? ((input, init) => fetch(input, init));
   }
 
+  /** NH REST 초당 5건 제한을 지키면서 병렬 요청을 일정 간격(기본 210ms)으로 파이프라이닝 */
+  private async pace(): Promise<void> {
+    const interval = this.cfg.intervalMs ?? 210;
+    if (interval <= 0) return;
+    const now = Date.now();
+    const at = Math.max(now, this.nextSlot);
+    this.nextSlot = at + interval;
+    if (at > now) await new Promise((r) => setTimeout(r, at - now));
+  }
+
   private async getToken(force = false): Promise<string> {
-    if (!force) {
-      if (this.token) return this.token;
-      const cached = await this.cfg.tokens.get();
-      if (cached && cached.expires_at > Date.now() / 1000 + 300) return (this.token = cached.access_token);
-    }
-    const q = new URLSearchParams({ appkey: this.cfg.appKey, appsecretkey: this.cfg.appSecret, grant_type: 'client_credentials', scope: 'oob' });
-    const res = await this.f(`${NH_BASE}/oauth2/token?${q}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
-    if (!res.ok) throw new Error(`NH 접근토큰 발급 실패 (HTTP ${res.status})`);
-    const body = (await res.json()) as { access_token: string; expires_in?: number };
-    await this.cfg.tokens.set({ access_token: body.access_token, expires_at: Date.now() / 1000 + (body.expires_in ?? 86400) });
-    return (this.token = body.access_token);
+    if (!force && this.token) return this.token;
+    if (this.tokenPromise) return this.tokenPromise;
+    this.tokenPromise = (async () => {
+      if (!force) {
+        const cached = await this.cfg.tokens.get();
+        if (cached && cached.expires_at > Date.now() / 1000 + 300) return (this.token = cached.access_token);
+      }
+      const q = new URLSearchParams({ appkey: this.cfg.appKey, appsecretkey: this.cfg.appSecret, grant_type: 'client_credentials', scope: 'oob' });
+      const res = await this.f(`${NH_BASE}/oauth2/token?${q}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+      if (!res.ok) throw new Error(`NH 접근토큰 발급 실패 (HTTP ${res.status})`);
+      const body = (await res.json()) as { access_token: string; expires_in?: number };
+      await this.cfg.tokens.set({ access_token: body.access_token, expires_at: Date.now() / 1000 + (body.expires_in ?? 86400) });
+      return (this.token = body.access_token);
+    })().finally(() => {
+      this.tokenPromise = null;
+    });
+    return this.tokenPromise;
   }
 
   async call(path: string, input: Json): Promise<Json> {
@@ -148,16 +174,37 @@ export class NhClient {
     return out;
   }
 
-  private async request(path: string, input: Json, cts = '', retried = false): Promise<{ body: Json; next: string }> {
-    const gap = (this.cfg.intervalMs ?? 220) - (Date.now() - this.last);
-    if (gap > 0) await new Promise((r) => setTimeout(r, gap));
-    this.last = Date.now();
+  /** 잔고 연속조회: Output_0(요약 객체)은 마지막 유효 응답으로, Output_1(종목 목록)은 모든 페이지를 합친다 */
+  async callBalance(path: string, input: Json, maxPages = 20): Promise<Json> {
+    let head: unknown = undefined;
+    const list: Json[] = [];
+    let lastBody: Json = {};
+    let cts = '';
+    for (let page = 0; page < maxPages; page++) {
+      const { body, next } = await this.request(path, input, cts);
+      lastBody = body;
+      if (rows(body, 'Output_0').length) head = body.Output_0;
+      list.push(...rows(body, 'Output_1'));
+      if (!next || next === cts) break;
+      cts = next;
+    }
+    return { ...lastBody, ...(head !== undefined ? { Output_0: head } : {}), ...(list.length ? { Output_1: list } : {}) };
+  }
+
+  private async request(path: string, input: Json, cts = '', retried = false, rateRetried = false): Promise<{ body: Json; next: string }> {
     const token = await this.getToken();
+    await this.pace();
     const res = await this.f(`${NH_BASE}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=utf-8', Authorization: `Bearer ${token}`, ...(cts ? { cts, cts_flag: 'Y' } : {}) },
       body: JSON.stringify({ Input_0: input }),
     });
+    // 유량 초과(429)는 토큰 문제가 아니므로 재발급하지 않고 잠시 대기 후 한 번만 재시도
+    if (res.status === 429 && !rateRetried) {
+      const wait = (this.cfg.intervalMs ?? 210) * 2;
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      return this.request(path, input, cts, retried, true);
+    }
     // 토큰이 무효면 NH 는 401 또는 HTTP 400 + IGW40043("유효하지 않은 token") 으로 답한다
     // (같은 앱키로 다른 곳에서 새 토큰을 받으면 예전 토큰은 무효가 됨) → 한 번만 새로 받는다
     const body = (await res.json().catch(() => ({}))) as Json;
@@ -165,7 +212,7 @@ export class NhClient {
     if (invalidToken && !retried) {
       this.token = null;
       await this.getToken(true);
-      return this.request(path, input, cts, true);
+      return this.request(path, input, cts, true, rateRetried);
     }
     if (!res.ok) throw new Error(`NH ${path} HTTP ${res.status}${body.rsp_msg ? ` ${s(body.rsp_msg)}` : ''}`);
     const more = res.headers.get('cts_flag') === 'Y';
@@ -335,19 +382,34 @@ export async function quoteKr(nh: NhClient, code: string, now = new Date()): Pro
   };
 }
 
-/** 미국: 현재가상세(주간 · 장전후 포함 현재가) + 일별 시세(정규장 종가) */
+/**
+ * 미국: 현재가상세(주간 · 장전후 포함 현재가)
+ * 2026-12-20 개편으로 normal_trdprc · normal_pctchng · normal_netchng_cls 가 현재가 응답에 직접 포함됨.
+ * 정규장 종가 필드가 있으면 period 호출을 생략(API 50% 절감), 없거나 정규장 진행 중이면 period 로 폴백한다.
+ */
 export async function quoteUs(nh: NhClient, code: string, now = new Date()): Promise<Quote> {
   const r = await nh.call('/gbstock/quote/v1/current', { iem_cd: code });
   const o = rows(r, 'Output_0')[0];
   const clock = marketClock(now, 'America/New_York');
+  const normalClose = n(o?.normal_trdprc);
+  const marketPeriod = s(o?.marketperiod_cls); // 0.프리마켓 1.정규장 2.애프터마켓 3.주간거래
+  const isRegularLive = marketPeriod === '1' || (marketPeriod === '' && clock.weekday >= 1 && clock.weekday <= 5 && clock.minutes >= 9 * 60 + 30 && clock.minutes < 16 * 60);
   let closes = { close: null as number | null, closeDate: null as string | null, closeChange: null as number | null };
-  try {
-    const p = await nh.call('/gbstock/quote/v1/period', { iem_cd: code, end_dt: clock.date, count: '3', maxavg: '0', gubun: '3', xtick: '0001', today_cls: '0', market_cls: '1' });
-    // 2026-12-10 개편: trade_date 는 현지 날짜, bsop_date 는 기존 영업일 기준 → 영업일 우선 사용
-    const days = rows(p, 'Output_1').map((x) => ({ date: ymdOf(x.bsop_date) || ymdOf(x.trade_date), close: n(x.close_prc) }));
-    closes = pickClose(days, clock, 16 * 60);
-  } catch {
-    /* 종가는 못 받아도 현재가는 쓴다 */
+  if (normalClose > 0 && !isRegularLive) {
+    closes = {
+      close: normalClose,
+      closeDate: ymdOf(o?.trade_date) || null,
+      closeChange: signedPct(o?.normal_pctchng, o?.normal_netchng_cls),
+    };
+  } else {
+    try {
+      const p = await nh.call('/gbstock/quote/v1/period', { iem_cd: code, end_dt: clock.date, count: '3', maxavg: '0', gubun: '3', xtick: '0001', today_cls: '0', market_cls: '1' });
+      // 2026-12-10 개편: trade_date 는 현지 날짜, bsop_date 는 기존 영업일 기준 → 영업일 우선 사용
+      const days = rows(p, 'Output_1').map((x) => ({ date: ymdOf(x.bsop_date) || ymdOf(x.trade_date), close: n(x.close_prc) }));
+      closes = pickClose(days, clock, 16 * 60);
+    } catch {
+      if (normalClose > 0) closes = { close: normalClose, closeDate: ymdOf(o?.trade_date) || null, closeChange: signedPct(o?.normal_pctchng, o?.normal_netchng_cls) };
+    }
   }
   return { price: n(o?.trdprc) || null, change: signedPct(o?.pctchng, o?.netchng_cls), ...closes, msg: s(r.rsp_msg) };
 }
@@ -364,15 +426,23 @@ export function signedPct(pct: unknown, sign: unknown): number | null {
   return sg === '4' || sg === '5' || sg === '8' || sg === '9' ? -v : sg === '3' || sg === '0' ? 0 : sg === '1' || sg === '2' || sg === '6' || sg === '7' ? v : n(pct) / 100;
 }
 
-async function indexFx(nh: NhClient, iem: string, now: Date) {
-  const r = await nh.call('/gbstock/quote/v1/symbolIndexFxPeriod', { iem_cd: iem, end_dt: marketClock(now, 'Asia/Seoul').date, array_cnt: '4', maxavg: '0', gubun: '1', xtick: '001', today_cls: '0', scale_change: '0' });
-  const o = rows(r, 'Output_0')[0];
-  return {
-    price: n(o?.ovrs_prpr) || null,
-    change: signedPct(o?.prdy_ctrt, o?.prdy_vrss_sign),
-    days: rows(r, 'Output_1').map((x) => ({ date: ymdOf(x.bsop_date), close: n(x.ovrs_prpr) })),
-    msg: s(r.rsp_msg),
-  };
+type IndexFxResult = { price: number | null; change: number | null; days: { date: string; close: number }[]; msg: string };
+
+async function indexFx(nh: NhClient, iem: string, now: Date, cache?: Map<string, Promise<IndexFxResult>>): Promise<IndexFxResult> {
+  const hit = cache?.get(iem);
+  if (hit) return hit;
+  const p = (async () => {
+    const r = await nh.call('/gbstock/quote/v1/symbolIndexFxPeriod', { iem_cd: iem, end_dt: marketClock(now, 'Asia/Seoul').date, array_cnt: '4', maxavg: '0', gubun: '1', xtick: '001', today_cls: '0', scale_change: '0' });
+    const o = rows(r, 'Output_0')[0];
+    return {
+      price: n(o?.ovrs_prpr) || null,
+      change: signedPct(o?.prdy_ctrt, o?.prdy_vrss_sign),
+      days: rows(r, 'Output_1').map((x) => ({ date: ymdOf(x.bsop_date), close: n(x.ovrs_prpr) })),
+      msg: s(r.rsp_msg),
+    };
+  })();
+  if (cache) cache.set(iem, p);
+  return p;
 }
 
 /**
@@ -380,21 +450,21 @@ async function indexFx(nh: NhClient, iem: string, now: Date) {
  *  - 지수 · 환율: 해외 지수/환율 기간별 시세 · 금: KRX 금현물(원/g)
  *  - 원화 환율(cross) = 원/달러 × (그 통화 1단위의 달러 값) × per(100엔 등)
  */
-export async function quoteMarket(nh: NhClient, code: string, now = new Date()): Promise<Quote | null> {
+export async function quoteMarket(nh: NhClient, code: string, now = new Date(), fxCache?: Map<string, Promise<IndexFxResult>>): Promise<Quote | null> {
   const def = MARKET_BY_CODE[code]?.def;
   if (!def) return null;
   if (def.kind === 'index') {
-    const q = await indexFx(nh, def.iem, now);
+    const q = await indexFx(nh, def.iem, now, fxCache);
     return { price: q.price, change: q.change, ...pickClose(q.days, marketClock(now, def.tz), def.close), msg: q.msg };
   }
   if (def.kind === 'fx') {
-    const own = await indexFx(nh, def.iem, now);
+    const own = await indexFx(nh, def.iem, now, fxCache);
     const per = def.per ?? 1;
     const allDay = marketClock(now, ALL_DAY.tz);
     if (!def.cross) {
       return { price: own.price ? own.price * per : null, change: own.change, ...pickClose(own.days.map((d) => ({ date: d.date, close: d.close * per })), allDay, ALL_DAY.close), msg: own.msg };
     }
-    const krw = await indexFx(nh, 'KRW', now);
+    const krw = await indexFx(nh, 'KRW', now, fxCache);
     // NH 값 v: invert 면 '그 통화 1단위 = v 달러', 아니면 '1달러 = v 그 통화'
     const inKrw = (v: number, usdKrw: number) => (def.invert ? v : 1 / v) * usdKrw * per;
     const krwOn = new Map(krw.days.map((d) => [d.date, d.close]));
@@ -402,14 +472,71 @@ export async function quoteMarket(nh: NhClient, code: string, now = new Date()):
     const change = own.change === null || krw.change === null ? null : (1 + krw.change) * (def.invert ? 1 + own.change : 1 / (1 + own.change)) - 1;
     return { price: own.price && krw.price ? inKrw(own.price, krw.price) : null, change, ...pickClose(days, allDay, ALL_DAY.close), msg: own.msg || krw.msg };
   }
-  // 금현물: 현재가 + 일별 추이(등락률은 부호가 없어 부호로 바로잡고, 종가는 추이에서)
+  // 금현물: 현재가 + 일별 추이 (장 마감 후 전일종가 stck_prdy_clpr 가 있으면 일별추이 호출 생략)
   const cur = await nh.call('/krgold/quote/v1/goldCurrent', { iem_cd: def.iem });
   const o = rows(cur, 'Output_0')[0];
+  const price = n(o?.stck_prpr) || null;
+  const prevClose = n(o?.stck_prdy_clpr);
+  const change = signedPct(o?.prdy_ctrt, o?.prdy_vrss_sign);
   const clock = marketClock(now, SEOUL_GOLD.tz);
+  const isGoldOpen = clock.weekday >= 1 && clock.weekday <= 5 && clock.minutes >= SEOUL_GOLD.open && clock.minutes < SEOUL_GOLD.close;
+  if (!isGoldOpen && price && prevClose > 0) {
+    return { price, change, close: price, closeDate: clock.date, closeChange: price / prevClose - 1, msg: s(cur.rsp_msg) };
+  }
   const from = new Date(now.getTime() - 14 * 86_400_000);
   const t = await nh.call('/krgold/quote/v1/goldDailyTrend', { iem_cd: def.iem, sdate: marketClock(from, SEOUL_GOLD.tz).date, edate: clock.date, gubun: '1' });
   const days = rows(t, 'Output_0').map((x) => ({ date: ymdOf(x.bsop_date), close: n(x.stck_prpr) }));
-  return { price: n(o?.stck_prpr) || null, change: signedPct(o?.prdy_ctrt, o?.prdy_vrss_sign), ...pickClose(days, clock, SEOUL_GOLD.close), msg: s(cur.rsp_msg) };
+  return { price, change, ...pickClose(days, clock, SEOUL_GOLD.close), msg: s(cur.rsp_msg) };
+}
+
+/** 여러 종목 시세를 NhClient 의 페이싱 안에서 병렬(파이프라이닝) 조회 */
+async function fetchQuotesBatch(
+  nh: NhClient,
+  targets: Map<string, Currency>,
+  asked: Set<string>,
+  warnings: string[],
+  now: Date,
+  fxCache: Map<string, Promise<IndexFxResult>>,
+) {
+  const prices: Record<string, number> = {};
+  const changes: Record<string, number> = {};
+  const closes: SyncResult['closes'] = {};
+  await Promise.all(
+    [...targets.entries()].map(async ([code, currency]) => {
+      try {
+        const q = MARKET_BY_CODE[code]
+          ? await quoteMarket(nh, code, now, fxCache)
+          : currency === 'KRW'
+            ? /^[0-9A-Z]{6}$/.test(code)
+              ? await quoteKr(nh, code, now)
+              : null
+            : await quoteUs(nh, code, now);
+        if (!q) return;
+        if (q.change !== null) changes[code] = q.change;
+        if (q.close) closes[code] = { close: q.close, date: q.closeDate, change: q.closeChange };
+        if (asked.has(code)) {
+          if (q.price) prices[code] = q.price;
+          else warnings.push(`${code}: 현재가 없음 (${q.msg})`);
+        }
+      } catch (e) {
+        if (asked.has(code)) warnings.push(`${code}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }),
+  );
+  return { prices, changes, closes };
+}
+
+/** 경량 시세 전용 조회 (잔고 · 배당 생략, 병렬 파이프라이닝) */
+export async function buildQuotes(cfg: NhConfig, quotes: { code: string; currency: Currency }[], includeFx = false, now = new Date()): Promise<QuotesResult> {
+  const nh = new NhClient(cfg);
+  const warnings: string[] = [];
+  const fxCache = new Map<string, Promise<IndexFxResult>>();
+  const targets = new Map<string, Currency>(quotes.map((q) => [q.code, q.currency]));
+  const asked = new Set(targets.keys());
+  const fxPromise = includeFx ? indexFx(nh, 'KRW', now, fxCache).catch(() => null) : Promise.resolve(null);
+  const [{ prices, changes, closes }, fxRes] = await Promise.all([fetchQuotesBatch(nh, targets, asked, warnings, now, fxCache), fxPromise]);
+  const usdKrw = fxRes?.price ?? (prices['FX:USDKRW'] || null);
+  return { asOf: now.toISOString(), usdKrw, prices, changes, closes, warnings };
 }
 
 const failed = (r: Json, block: string) => !rows(r, block).length && !/완료|정상|조회/.test(s(r.rsp_msg));
@@ -446,8 +573,10 @@ export async function buildSync(cfg: NhConfig, quotes: { code: string; currency:
   for (const acct of live) {
     const act_no = s(acct.acct_no);
     const name = nameOf(act_no);
-    const kr = await nh.call('/krstock/inquiry/v1/balance', { act_no, bnc_bse_cd: '1', ltg_aot_dit_cd: '9', aet_bse: '2', qut_dit_cd: 'UNT', aly_qut_cd: '1' });
-    const gb = await nh.call('/gbstock/inquiry/v1/balance', { act_no, qut_iqr_dit_cd: '9', fc_sec_trd_nat_cd: '200', cur_cd: 'KRW', xns_dit_cd: '0' });
+    const [kr, gb] = await Promise.all([
+      nh.callBalance('/krstock/inquiry/v1/balance', { act_no, bnc_bse_cd: '1', ltg_aot_dit_cd: '9', aet_bse: '2', qut_dit_cd: 'UNT', aly_qut_cd: '1' }),
+      nh.callBalance('/gbstock/inquiry/v1/balance', { act_no, qut_iqr_dit_cd: '9', fc_sec_trd_nat_cd: '200', cur_cd: 'KRW', xns_dit_cd: '0' }),
+    ]);
     if (!name) {
       if (!(failed(kr, 'Output_0') && failed(gb, 'Output_0'))) {
         const k = mapKrStock('', kr);
@@ -456,7 +585,7 @@ export async function buildSync(cfg: NhConfig, quotes: { code: string; currency:
       }
       continue;
     }
-    const au = await nh.call('/krgold/inquiry/v1/goldDepositAndBalance', { act_no });
+    const au = await nh.callBalance('/krgold/inquiry/v1/goldDepositAndBalance', { act_no });
     if (failed(kr, 'Output_0') && failed(gb, 'Output_0') && failed(au, 'Output_0')) {
       warnings.push(`${name}: 잔고를 받지 못했습니다 (${s(kr.rsp_msg) || s(gb.rsp_msg)}) — 엑셀 값 유지`);
       continue;
@@ -483,27 +612,13 @@ export async function buildSync(cfg: NhConfig, quotes: { code: string; currency:
     }
   }
 
-  // 현재가 · 등락률: 물어본 종목 + NH 계좌 종목 (NH 계좌 종목의 현재가는 잔고 값을 그대로 쓰고 등락률만)
-  const prices: Record<string, number> = {};
-  const changes: Record<string, number> = {};
-  const closes: SyncResult['closes'] = {};
+  // 현재가 · 등락률: 물어본 종목 + NH 계좌 종목 (병렬 파이프라이닝 + 요청 내 환율 캐시)
+  const now = new Date();
+  const fxCache = new Map<string, Promise<IndexFxResult>>();
   const asked = new Set(quotes.map((q) => q.code));
   const targets = new Map<string, Currency>(quotes.map((q) => [q.code, q.currency]));
   for (const a of accounts) for (const r of a.rows) if (r.code && !targets.has(r.code)) targets.set(r.code, r.currency);
-  for (const [code, currency] of targets) {
-    try {
-      const q = MARKET_BY_CODE[code] ? await quoteMarket(nh, code) : currency === 'KRW' ? (/^[0-9A-Z]{6}$/.test(code) ? await quoteKr(nh, code) : null) : await quoteUs(nh, code);
-      if (!q) continue;
-      if (q.change !== null) changes[code] = q.change;
-      if (q.close) closes[code] = { close: q.close, date: q.closeDate, change: q.closeChange };
-      if (asked.has(code)) {
-        if (q.price) prices[code] = q.price;
-        else warnings.push(`${code}: 현재가 없음 (${q.msg})`);
-      }
-    } catch (e) {
-      if (asked.has(code)) warnings.push(`${code}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }
+  const { prices, changes, closes } = await fetchQuotesBatch(nh, targets, asked, warnings, now, fxCache);
 
   // 달러 배당의 그날 환율 (NH 환율 일별 시세 'KRW' = USD/KRW, 최신일부터 거꾸로)
   if (ledger && dividendsFrom) {

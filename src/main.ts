@@ -7,8 +7,8 @@ import { parseStockBook, parseSyncSettings, settingValue, summaryEndCells, upgra
 import { readWorkbook } from './data/excel/xlsx';
 import { upsertSheets } from './data/excel/write';
 import { buildExportSheets, groupsForExport, monthlyFromSheets, settingsWithNhAccounts, summaryLinkCells, upsertDaily } from './data/excel/export';
-import { accountTotals, applySync, holdingKey, removeHolding, setCash, upsertHolding, type HoldingRow, type HoldingsState } from './data/holdings';
-import { checkProxy, fetchSync, loadSyncSettings, normalizeUrl, saveSyncSettings } from './data/sync';
+import { accountTotals, allHoldingQuoteTargets, applyQuotes, applySync, holdingKey, removeHolding, setCash, upsertHolding, type HoldingRow, type HoldingsState } from './data/holdings';
+import { checkProxy, fetchQuotes, fetchSync, loadSyncSettings, normalizeUrl, saveSyncSettings } from './data/sync';
 import type { DashboardData, Position } from './data/model';
 import { periodStats, rebasedReturns, summarizeDividends, type PeriodStats } from './domain/portfolio';
 import { lastYearRange, presetRange, previousRange, PRESETS, type DateRange, type Preset } from './domain/period';
@@ -169,6 +169,7 @@ async function main() {
   initPwa([$('install-btn'), $('more-install-row')], () => showNote('홈 화면에 앱으로 설치되었습니다.'));
   instrumentsLabel();
   setModel(excelBook ? makeExcelModel(excelBook) : dummyModel);
+  initLiveQuotes();
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderAll);
 }
 
@@ -413,6 +414,7 @@ function setTab(tab: AppTab) {
   if (filtersNav) filtersNav.hidden = tab === 'watchlist' || tab === 'more';
   window.scrollTo({ top: 0 });
   resizeActiveCharts();
+  onTabActivated(tab);
 }
 
 function setAnalyticsSub(sub: AnalyticsSub) {
@@ -590,7 +592,8 @@ function buildControls() {
     void runSync();
   });
   $('side-sync').addEventListener('click', () => void runSync());
-  $('quick-sync-btn').addEventListener('click', () => void runSync());
+  $('quick-sync-btn').addEventListener('click', () => void runQuotes({ silent: false }));
+  $('live-btn').addEventListener('click', () => setLiveMode(!liveMode));
   $('menu-excel').addEventListener('click', () => {
     setMenu(false);
     void pickExcel('import');
@@ -691,9 +694,17 @@ function buildControls() {
   });
 }
 
-function buildSourceControls() {
+function updateAsofLabel() {
   const synced = excelBook?.holdings.syncedAt;
-  const updated = model.updatedAt ? (synced ? `${timeLabel(synced)} 동기화` : `${model.updatedAt.slice(0, 10)} 불러옴`) : '';
+  const quoted = excelBook?.holdings.asOf;
+  const latestQuote = quoted && (!synced || quoted > synced);
+  const updated = latestQuote
+    ? `${timeLabel(quoted)} 시세`
+    : model.updatedAt
+      ? synced
+        ? `${timeLabel(synced)} 동기화`
+        : `${model.updatedAt.slice(0, 10)} 불러옴`
+      : '';
   $('asof').textContent = [
     model.source === 'dummy' ? '샘플 데이터' : model.sourceLabel,
     `${model.asOf} 기준`,
@@ -701,6 +712,14 @@ function buildSourceControls() {
   ]
     .filter(Boolean)
     .join(' · ');
+}
+
+function buildSourceControls() {
+  const synced = excelBook?.holdings.syncedAt;
+  updateAsofLabel();
+  const canLive = Boolean(excelBook && loadSyncSettings()?.token);
+  $('live-btn').hidden = !canLive;
+  $('live-btn').setAttribute('aria-pressed', String(liveMode));
   $('menu-clear').hidden = model.source === 'dummy';
   $('more-clear-row').hidden = model.source === 'dummy';
   const syncText = loadSyncSettings()
@@ -1481,8 +1500,154 @@ function confirmClearData() {
 }
 
 let syncing = false;
+let quoting = false;
+const LIVE_KEY = 'stock-dashboard:live:v1';
+const LIVE_INTERVAL_MS = 30_000;
+const QUOTE_STALE_MS = 15_000;
+type QuoteScope = 'holdings' | 'watchlist';
+let liveMode = (() => {
+  try {
+    return localStorage.getItem(LIVE_KEY) === '1';
+  } catch {
+    return false;
+  }
+})();
+let liveReady = false;
+let liveTimer: number | null = null;
+const lastQuoteAt: Record<QuoteScope, number> = { holdings: 0, watchlist: 0 };
 
-/** 메뉴 · 사이드바 어디서 눌러도 한 번에 하나만 */
+function quoteScopeOf(tab: AppTab): QuoteScope | null {
+  if (tab === 'watchlist') return 'watchlist';
+  if (tab === 'more') return null;
+  return 'holdings';
+}
+
+function clearLiveTimer() {
+  if (liveTimer !== null) {
+    window.clearInterval(liveTimer);
+    liveTimer = null;
+  }
+}
+
+function scheduleLiveTimer() {
+  clearLiveTimer();
+  if (!liveMode || document.hidden) return;
+  liveTimer = window.setInterval(() => {
+    if (document.hidden || syncing || quoting) return;
+    const scope = quoteScopeOf(activeTab);
+    if (scope) void runQuotes({ silent: true, scope });
+  }, LIVE_INTERVAL_MS);
+}
+
+function setLiveMode(on: boolean) {
+  liveMode = on;
+  try {
+    localStorage.setItem(LIVE_KEY, on ? '1' : '0');
+  } catch {
+    /* 무시 */
+  }
+  const btn = document.getElementById('live-btn');
+  if (btn) btn.setAttribute('aria-pressed', String(on));
+  scheduleLiveTimer();
+  if (on) {
+    const scope = quoteScopeOf(activeTab);
+    if (scope && Date.now() - lastQuoteAt[scope] >= QUOTE_STALE_MS) void runQuotes({ silent: true, scope });
+  }
+}
+
+function onTabActivated(tab: AppTab) {
+  if (!liveReady || !excelBook || !loadSyncSettings()?.token) return;
+  const scope = quoteScopeOf(tab);
+  if (!scope) return;
+  // 이 탭의 시세를 아직 안 받았거나(처음 전환), 실시간 모드가 켜져 있고 15초 이상 지났으면 자동 갱신
+  const stale = lastQuoteAt[scope] === 0 || (liveMode && Date.now() - lastQuoteAt[scope] >= QUOTE_STALE_MS);
+  if (stale && !document.hidden) void runQuotes({ silent: true, scope });
+}
+
+function initLiveQuotes() {
+  liveReady = true;
+  const btn = document.getElementById('live-btn');
+  if (btn) btn.setAttribute('aria-pressed', String(liveMode));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearLiveTimer();
+    } else {
+      scheduleLiveTimer();
+      const scope = quoteScopeOf(activeTab);
+      if (scope && excelBook && loadSyncSettings()?.token && Date.now() - lastQuoteAt[scope] >= QUOTE_STALE_MS) {
+        void runQuotes({ silent: true, scope });
+      }
+    }
+  });
+  if (excelBook && loadSyncSettings()?.token) {
+    scheduleLiveTimer();
+    const scope = quoteScopeOf(activeTab);
+    if (scope && !document.hidden) void runQuotes({ silent: true, scope });
+  }
+}
+
+/** 현재 탭 기준 초경량 시세 전용 갱신 (POST /quotes — 잔고 · 배당 생략, 병렬 파이프라이닝) */
+async function runQuotes(opts: { silent?: boolean; scope?: QuoteScope } = {}) {
+  const silent = opts.silent ?? false;
+  if (syncing || quoting) return;
+  if (!excelBook) {
+    if (!silent) showNote('먼저 "① 엑셀 불러오기"로 주식.xlsx를 불러오세요.', true);
+    return;
+  }
+  const settings = loadSyncSettings();
+  if (!settings?.token) {
+    if (!silent) dialogSettings(true);
+    return;
+  }
+  const scope = opts.scope ?? quoteScopeOf(activeTab) ?? 'holdings';
+  const targets = scope === 'watchlist' ? watchQuoteTargets(excelBook.watchlist) : allHoldingQuoteTargets(excelBook.holdings);
+  const includeFx = scope === 'holdings' && excelBook.holdings.rows.some((r) => r.currency === 'USD');
+  if (!targets.length && !includeFx) {
+    if (!silent) showNote(scope === 'watchlist' ? '시세를 받을 관심 종목이 없습니다.' : '시세를 받을 보유 종목이 없습니다.');
+    return;
+  }
+  quoting = true;
+  const qbtn = $<HTMLButtonElement>('quick-sync-btn');
+  qbtn.classList.add('spinning');
+  if (!silent) qbtn.disabled = true;
+  const started = Date.now();
+  try {
+    const res = await fetchQuotes(settings, targets, includeFx);
+    if (!excelBook) return;
+    if (scope === 'watchlist') {
+      excelBook.watchlist = applyWatchQuotes(excelBook.watchlist, res);
+      saveExcelLocal();
+      renderWatchlist();
+    } else {
+      const next = applyQuotes(excelBook.holdings, res);
+      excelBook.holdings = next;
+      if (next.asOf) excelBook.dailyLog = upsertDaily(excelBook.dailyLog, next, bookUsdKrw(excelBook), next.asOf.slice(0, 10));
+      saveExcelLocal();
+      recomputeAccount();
+      updateAsofLabel();
+      if (state.preset) applyPreset(state.preset);
+      else renderAll();
+    }
+    lastQuoteAt[scope] = Date.now();
+    if (!silent) {
+      const sec = ((Date.now() - started) / 1000).toFixed(1);
+      const count = Object.keys(res.prices).length;
+      const label = scope === 'watchlist' ? '관심' : '보유';
+      showNote(
+        `빠른 시세 갱신 · ${label} ${count}종목${res.usdKrw ? ` · 환율 ${number(res.usdKrw)}원` : ''} (${sec}초)${res.warnings.length ? ` · 확인 필요: ${res.warnings.join(' / ')}` : ''}`,
+        res.warnings.length > 0,
+      );
+    }
+  } catch (ex) {
+    if (!silent) showNote(`시세를 가져오지 못했습니다: ${ex instanceof Error ? ex.message : String(ex)}`, true);
+  } finally {
+    quoting = false;
+    qbtn.classList.remove('spinning');
+    qbtn.disabled = false;
+  }
+}
+
+/** 메뉴 · 사이드바 어디서 눌러도 한 번에 하나만 (전체 동기화: 계좌 잔고 · 배당 · 시세) */
 async function runSync() {
   if (syncing) return;
   syncing = true;
@@ -1532,6 +1697,8 @@ async function runSyncOnce() {
     for (const a of res.accounts) if (a.suffix) seen.set(a.suffix, a.name);
     for (const u of res.unmapped ?? []) if (!seen.get(u.suffix)) seen.set(u.suffix, null);
     book.nhAccounts = [...seen].map(([suffix, name]) => ({ suffix, name }));
+    lastQuoteAt.holdings = Date.now();
+    lastQuoteAt.watchlist = Date.now();
     holdingsChanged(next);
     const apiNames = res.accounts.map((a) => a.name);
     const priced = new Set(next.rows.filter((r) => !apiNames.includes(r.account) && r.code && res.prices[r.code]).map((r) => r.code)).size;
