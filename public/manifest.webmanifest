@@ -1,7 +1,7 @@
 {
   "name": "자산 대시보드",
   "short_name": "자산 대시보드",
-  "description": "계좌 자산 · 보유 종목 · 관심 종목 · 배당 포트폴리오 대시보드",
+  "description": "NH Open API 실시간 시세 · 사진 OCR 잔고 업데이트 · 배당/수익률 분석 PWA 포트폴리오 대시보드",
   "lang": "ko",
   "start_url": "./",
   "scope": "./",
