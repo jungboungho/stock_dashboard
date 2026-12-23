@@ -164,11 +164,31 @@ describe('중계 서버: 지수 · 환율 · 금 시세', () => {
     });
   const after = new Date('2026-11-24T08:30:00Z'); // 서울 17:30 (화), 뉴욕 03:30
 
-  it('등락 부호로 부호 없는 등락률을 바로잡는다', () => {
+  it('등락 부호로 부호 없는 등락률을 바로잡는다 (확장 부호 0 · 6 · 7 · 8 · 9 포함)', () => {
     expect(signedPct('0.15', '5')).toBeCloseTo(-0.0015, 10);
+    expect(signedPct('0.15', '9')).toBeCloseTo(-0.0015, 10);
     expect(signedPct(6.32, '2')).toBeCloseTo(0.0632, 10);
+    expect(signedPct(6.32, '7')).toBeCloseTo(0.0632, 10);
+    expect(signedPct(0.5, '0')).toBe(0);
     expect(signedPct('-0.04', '')).toBeCloseTo(-0.0004, 10);
     expect(signedPct('', '2')).toBeNull();
+  });
+
+  it('미국 23시간 주간거래(일요일 밤)에 익영업일 줄이 먼저 와도 직전 정규장 종가를 고른다', () => {
+    // 뉴욕 일요일 21:00 (한국 월요일 11:00) — 월요일(20261221) placeholder 줄은 건너뛰고 금요일(20261218) 종가 선택
+    const sundayNight = marketClock(new Date('2026-12-21T02:00:00Z'), 'America/New_York');
+    const c = pickClose(
+      [
+        { date: '20261221', close: 100 },
+        { date: '20261218', close: 100 },
+        { date: '20261217', close: 95 },
+      ],
+      sundayNight,
+      16 * 60,
+    );
+    expect(c.closeDate).toBe('20261218');
+    expect(c.close).toBe(100);
+    expect(c.closeChange).toBeCloseTo(100 / 95 - 1, 10);
   });
 
   it('미국 지수: 다우는 .DJI 로 묻고, 종가는 끝난 정규장', async () => {

@@ -173,16 +173,20 @@ describe('엑셀 업데이트 (보유종목 · 그룹 · 일별 / 월별 자산�
 });
 
 describe('NH 중계 서버 응답 변환', () => {
-  it('해외주식 잔고 → 종목 · 달러 예수금 · 환율', () => {
+  it('해외주식 잔고 → 종목 · 달러 예수금 · 환율 (krw_abk_amt 및 구 필드 krw_abk_amt1 호환)', () => {
     const r = mapGbStock('종합', {
       Output_0: { fc_dca: 112.5, fc_ny_stl_xcl_amt: -100 }, // 결제 전 매수 대금 100달러
-      Output_1: [{ iem_cd: 'schd', iem_nm: '슈왑 미국 배당주 ETF', cns_bse_bnc_qty: 4, fc_abk_amt: 100, fc_sec_end_pr: 30, krw_abk_amt1: 140000, cur_cd: 'USD', tdt_sby_bse_xcg_rt: 1350 }],
+      Output_1: [{ iem_cd: 'schd', iem_nm: '슈왑 미국 배당주 ETF', cns_bse_bnc_qty: 4, fc_abk_amt: 100, fc_sec_end_pr: 30, krw_abk_amt: 140000, cur_cd: 'USD', tdt_sby_bse_xcg_rt: 1350 }],
     });
     expect(r).toEqual({
       rows: [{ account: '종합', code: 'SCHD', name: '슈왑 미국 배당주 ETF', currency: 'USD', quantity: 4, avgPrice: 25, price: 30, costKRW: 140000 }],
       cashUsd: 12.5,
       usdKrw: 1350,
     });
+    const legacy = mapGbStock('종합', {
+      Output_1: [{ iem_cd: 'TLT', iem_nm: 'TLT', cns_bse_bnc_qty: 1, fc_abk_amt: 80, fc_sec_end_pr: 81, krw_abk_amt1: 110000 }],
+    });
+    expect(legacy.rows[0].costKRW).toBe(110000);
   });
 
   it('토큰은 캐시를 쓰고, 계좌 끝자리로 찾고, 주문 API 는 부르지 않는다', async () => {
@@ -194,7 +198,7 @@ describe('NH 중계 서버 응답 변환', () => {
       const reply: Record<string, unknown> = {
         '/n2/acctinfo': { rsp_msg: '조회가 완료되었습니다.', Output_0: [{ acct_no: '11100001234', acct_type: '01' }, { acct_no: '99900000000', acct_type: '03' }] },
         '/krstock/inquiry/v1/balance': { rsp_msg: '조회가 완료되었습니다.', Output_0: { dca: 1000 } },
-        '/gbstock/inquiry/v1/balance': { rsp_msg: '조회가 완료되었습니다.', Output_0: { fc_dca: 3 }, Output_1: [{ iem_cd: 'TLT', iem_nm: 'TLT', cns_bse_bnc_qty: 1, fc_abk_amt: 80, fc_sec_end_pr: 81, krw_abk_amt1: 110000, tdt_sby_bse_xcg_rt: 1337 }] },
+        '/gbstock/inquiry/v1/balance': { rsp_msg: '조회가 완료되었습니다.', Output_0: { fc_dca: 3 }, Output_1: [{ iem_cd: 'TLT', iem_nm: 'TLT', cns_bse_bnc_qty: 1, fc_abk_amt: 80, fc_sec_end_pr: 81, krw_abk_amt: 110000, tdt_sby_bse_xcg_rt: 1337 }] },
         '/krgold/inquiry/v1/goldDepositAndBalance': { rsp_msg: '조회가 완료되었습니다.', Output_0: { dca: 1000 } },
         // 국내 현재가 · 등락률: 최근 2일 종가 (현재가 시세의 등락률은 부호가 없어서 쓰지 않음)
         '/krstock/quote/v1/currentDaily': { rsp_msg: '조회가 완료되었습니다.', Output_0: [{ bsop_date: '26/11/24', stck_clpr: 23680 }, { bsop_date: '26/11/23', stck_clpr: 24000 }] },

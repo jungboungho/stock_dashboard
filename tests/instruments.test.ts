@@ -73,8 +73,8 @@ describe('NH 종목 마스터 파일 해석 (CP949 · 고정 길이)', () => {
     expect(() => parseDomesticMaster(new Uint8Array(rec.slice(1)))).toThrow('레코드 크기');
   });
 
-  it('해외: 미국(USA)만, 한글 이름 없으면 영문 이름', () => {
-    const rec = (nation: string, sym: string, kor: number[], eng: string) => [...ascii('', 15), ...cp949(kor, 40), ...ascii(eng, 40), ...ascii(nation, 3), ...ascii(sym, 12), ...Array(164 - 110).fill(0x20)];
+  it('해외: 미국(USA)만, 한글 이름 없으면 영문 이름 (166바이트 레코드)', () => {
+    const rec = (nation: string, sym: string, kor: number[], eng: string) => [...ascii('', 15), ...cp949(kor, 40), ...ascii(eng, 40), ...ascii(nation, 3), ...ascii(sym, 12), ...Array(166 - 110).fill(0x20)];
     const bytes = new Uint8Array([...rec('USA', 'SCHD', [], 'SCHWAB US DIVIDEND'), ...rec('JPN', '1301', 삼성, 'X'), ...rec('USA', 'SSNG', 삼성, 'SAMSUNG')]);
     expect(parseOverseasMaster(bytes)).toEqual([
       { code: 'SCHD', name: 'SCHWAB US DIVIDEND', market: 'US' },

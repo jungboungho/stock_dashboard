@@ -202,7 +202,8 @@ export function mapGbStock(account: string, r: Json): { rows: HoldingRow[]; cash
         quantity: qty,
         avgPrice: qty ? n(x.fc_abk_amt) / qty : 0,
         price: n(x.fc_sec_end_pr) || null,
-        costKRW: n(x.krw_abk_amt1) || null,
+        // 2026-12-20 개편: 원화장부금액 필드명이 krw_abk_amt1 → krw_abk_amt 로 변경
+        costKRW: n(x.krw_abk_amt) || n(x.krw_abk_amt1) || null,
       };
     })
     .filter((x) => x.quantity > 0);
@@ -302,12 +303,13 @@ export function marketClock(now: Date, timeZone: string): { date: string; minute
 
 /**
  * 일별 종가 목록(최신 먼저)에서 '끝난 정규장' 종가를 고른다.
- * 첫 줄이 오늘(평일)이고 그 시장의 장이 아직 끝나지 않았으면(장 전 · 장중) 그 줄은 건너뛴다.
+ * 첫 줄이 아직 오지 않은 영업일(예: 미국 23시간 주간거래의 익영업일 줄)이거나,
+ * 오늘(평일)이고 그 시장의 장이 아직 끝나지 않았으면(장 전 · 장중) 그 줄은 건너뛴다.
  * NH 미국 일별 시세는 장 시작 전에도 오늘 줄을 만들어 전일 종가를 그대로 넣어 두므로,
  * 장 전에 그 줄을 쓰면 종가 등락률이 0% 가 된다.
  */
 export function pickClose(days: { date: string; close: number }[], clock: { date: string; minutes: number; weekday: number }, closeAt: number) {
-  const live = days[0] && days[0].date === clock.date && clock.weekday >= 1 && clock.weekday <= 5 && clock.minutes < closeAt;
+  const live = days[0] && (days[0].date > clock.date || (days[0].date === clock.date && clock.weekday >= 1 && clock.weekday <= 5 && clock.minutes < closeAt));
   const [c, prev] = live ? days.slice(1) : days;
   return { close: c?.close || null, closeDate: c?.date ?? null, closeChange: c?.close && prev?.close ? c.close / prev.close - 1 : null };
 }
@@ -333,33 +335,33 @@ export async function quoteKr(nh: NhClient, code: string, now = new Date()): Pro
   };
 }
 
-/** 미국: 현재가상세(주간 · 장전후 포함 현재가, pctchng 는 부호 있는 %) + 일별 시세(정규장 종가) */
+/** 미국: 현재가상세(주간 · 장전후 포함 현재가) + 일별 시세(정규장 종가) */
 export async function quoteUs(nh: NhClient, code: string, now = new Date()): Promise<Quote> {
   const r = await nh.call('/gbstock/quote/v1/current', { iem_cd: code });
   const o = rows(r, 'Output_0')[0];
-  const pct = o?.pctchng;
   const clock = marketClock(now, 'America/New_York');
   let closes = { close: null as number | null, closeDate: null as string | null, closeChange: null as number | null };
   try {
     const p = await nh.call('/gbstock/quote/v1/period', { iem_cd: code, end_dt: clock.date, count: '3', maxavg: '0', gubun: '3', xtick: '0001', today_cls: '0', market_cls: '1' });
-    const days = rows(p, 'Output_1').map((x) => ({ date: ymdOf(x.trade_date), close: n(x.close_prc) }));
+    // 2026-12-10 개편: trade_date 는 현지 날짜, bsop_date 는 기존 영업일 기준 → 영업일 우선 사용
+    const days = rows(p, 'Output_1').map((x) => ({ date: ymdOf(x.bsop_date) || ymdOf(x.trade_date), close: n(x.close_prc) }));
     closes = pickClose(days, clock, 16 * 60);
   } catch {
     /* 종가는 못 받아도 현재가는 쓴다 */
   }
-  return { price: n(o?.trdprc) || null, change: pct === undefined || pct === null || pct === '' ? null : n(pct) / 100, ...closes, msg: s(r.rsp_msg) };
+  return { price: n(o?.trdprc) || null, change: signedPct(o?.pctchng, o?.netchng_cls), ...closes, msg: s(r.rsp_msg) };
 }
 
 /** 환율은 24시간 움직이므로 '종가' = 어제 마지막 값 */
 const ALL_DAY = { tz: 'Asia/Seoul', open: 0, close: 24 * 60 };
 const SEOUL_GOLD = { tz: 'Asia/Seoul', open: 9 * 60, close: 15 * 60 + 30 };
 
-/** 등락 부호(1 상한 · 2 상승 · 3 보합 · 4 하한 · 5 하락)로 부호 없는 등락률을 바로잡는다 */
+/** 등락 부호(1·6 상한 · 2·7 상승 · 3·0 보합 · 4·8 하한 · 5·9 하락)로 부호 없는 등락률을 바로잡는다 */
 export function signedPct(pct: unknown, sign: unknown): number | null {
   if (pct === undefined || pct === null || pct === '') return null;
   const v = Math.abs(n(pct)) / 100;
   const sg = s(sign);
-  return sg === '4' || sg === '5' ? -v : sg === '3' ? 0 : sg === '1' || sg === '2' ? v : n(pct) / 100;
+  return sg === '4' || sg === '5' || sg === '8' || sg === '9' ? -v : sg === '3' || sg === '0' ? 0 : sg === '1' || sg === '2' || sg === '6' || sg === '7' ? v : n(pct) / 100;
 }
 
 async function indexFx(nh: NhClient, iem: string, now: Date) {
