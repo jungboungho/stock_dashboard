@@ -367,7 +367,7 @@ function pressed(container: HTMLElement, id: string | null, attr = 'id') {
 // ─── 5탭 앱 네비게이션 · 분석 서브탭 ──────────────────────────
 
 type AppTab = 'home' | 'holdings' | 'watchlist' | 'analytics' | 'more';
-type AnalyticsSub = 'alloc' | 'year' | 'div' | 'deposit';
+type AnalyticsSub = 'alloc' | 'trend' | 'div' | 'deposit';
 
 const TAB_TITLES: Record<AppTab, string> = {
   home: '홈',
@@ -390,12 +390,14 @@ let activeAnalytics: AnalyticsSub = 'alloc';
 function resizeActiveCharts() {
   requestAnimationFrame(() => {
     if (activeTab === 'home') {
-      charts.trend?.value.resize();
-      charts.trend?.ret.resize();
-      charts.compare?.resize();
+      charts.ytd?.resize();
     } else if (activeTab === 'analytics') {
       if (activeAnalytics === 'alloc') charts.donut?.resize();
-      if (activeAnalytics === 'year') charts.ytd?.resize();
+      if (activeAnalytics === 'trend') {
+        charts.trend?.value.resize();
+        charts.trend?.ret.resize();
+        charts.compare?.resize();
+      }
       if (activeAnalytics === 'div') charts.div?.resize();
       if (activeAnalytics === 'deposit') charts.dep?.resize();
     }

@@ -106,59 +106,27 @@
         <div class="tab-view active" data-panel="home">
           <section class="kpis" id="kpis" aria-label="요약"></section>
 
-          <section class="card" aria-labelledby="trend-title" id="sec-trend">
+          <section class="card" aria-labelledby="year-title" id="sec-year">
             <div class="card-head">
               <div>
-                <h2 id="trend-title">자산 추이</h2>
-                <p class="hint">원금 위로 칠해진 부분이 수익금입니다 (빨강 = 수익, 파랑 = 손실)</p>
-              </div>
-              <div class="seg small" id="return-mode" role="group" aria-label="수익률 기준">
-                <button type="button" data-mode="simple">단순 수익률</button>
-                <button type="button" data-mode="twr">시간가중(TWR)</button>
+                <h2 id="year-title">연도별 수익률 (연초 대비)</h2>
+                <p class="hint">연초대비 = 자산 ÷ (연초 자산 + 올해 순입금) − 1 · 입출금 효과를 뺀 그해 수익률</p>
               </div>
             </div>
-
-            <div class="range-row trend-accounts" id="trend-accounts-row" hidden>
+            <div class="range-row trend-accounts" id="year-accounts-row" hidden>
               <span class="hint">계좌</span>
-              <div class="seg small chips scroll-chips" id="trend-accounts" role="group" aria-label="자산 추이 계좌 (여러 개 선택)"></div>
+              <div class="seg small chips scroll-chips" id="year-accounts" role="group" aria-label="연도별 수익률 계좌 (여러 개 선택)"></div>
             </div>
-            <p class="hint" id="trend-accounts-note" hidden></p>
-
-            <div class="range-row">
-              <div class="seg small scroll-chips" id="preset-seg" role="group" aria-label="기간"></div>
-              <div class="date-range">
-                <input type="date" id="a-start" aria-label="기간 시작일" />
-                <span>~</span>
-                <input type="date" id="a-end" aria-label="기간 종료일" />
+            <div class="year-grid">
+              <div class="table-wrap"><table id="year-table" class="data"></table></div>
+              <div>
+                <div class="ytd-toolbar" id="ytd-toolbar">
+                  <div class="seg small" id="ytd-preset" role="group" aria-label="표시 연도 범위" hidden></div>
+                  <div class="legend ytd-chips" id="ytd-legend" role="group" aria-label="연도 선택"></div>
+                </div>
+                <div class="chart-box mid"><canvas id="ytd-chart" aria-label="연도별 연초 대비 수익률 추이"></canvas></div>
+                <p class="hint" id="ytd-note"></p>
               </div>
-              <label class="check"><input type="checkbox" id="compare-toggle" /> 다른 기간과 비교</label>
-            </div>
-
-            <div class="range-row compare-row" id="compare-row" hidden>
-              <span class="tag tag-b">비교 기간</span>
-              <div class="seg small" role="group" aria-label="비교 기간 제안">
-                <button type="button" id="b-prev">직전 기간</button>
-                <button type="button" id="b-lastyear">전년 동기</button>
-              </div>
-              <div class="date-range">
-                <input type="date" id="b-start" aria-label="비교 기간 시작일" />
-                <span>~</span>
-                <input type="date" id="b-end" aria-label="비교 기간 종료일" />
-              </div>
-            </div>
-
-            <div class="legend" id="trend-legend"></div>
-            <div class="chart-stack">
-              <div class="chart-box tall"><canvas id="value-chart" aria-label="평가금과 원금 추이"></canvas></div>
-              <div class="chart-box short"><canvas id="return-chart" aria-label="수익률 추이"></canvas></div>
-            </div>
-
-            <div id="period-stats"></div>
-
-            <div id="compare-panel" hidden>
-              <h3>기간별 누적 수익률 (시간가중, 시작일 = 0%)</h3>
-              <div class="legend" id="compare-legend"></div>
-              <div class="chart-box mid"><canvas id="compare-chart" aria-label="기간 비교 수익률"></canvas></div>
             </div>
           </section>
         </div>
@@ -213,12 +181,12 @@
           </section>
         </div>
 
-        <!-- ── 탭 4: 분석 (서브탭: 그룹별 비중 · 연도별 · 배당 · 입금) ── -->
+        <!-- ── 탭 4: 분석 (서브탭: 그룹별 비중 · 자산 추이 · 배당 · 입금) ── -->
         <div class="tab-view" data-panel="analytics">
           <div class="subtab-bar">
             <div class="seg scroll-chips" id="analytics-seg" role="tablist" aria-label="분석 항목">
               <button type="button" role="tab" data-sub="alloc" aria-selected="true" aria-pressed="true">그룹별 비중</button>
-              <button type="button" role="tab" data-sub="year" aria-selected="false" aria-pressed="false">연도별 수익률</button>
+              <button type="button" role="tab" data-sub="trend" aria-selected="false" aria-pressed="false">자산 추이</button>
               <button type="button" role="tab" data-sub="div" aria-selected="false" aria-pressed="false">배당</button>
               <button type="button" role="tab" data-sub="deposit" aria-selected="false" aria-pressed="false">계좌별 입금</button>
             </div>
@@ -258,27 +226,59 @@
             </section>
           </div>
 
-          <section class="card analytics-pane" data-pane="year" aria-labelledby="year-title" id="sec-year">
+          <section class="card analytics-pane" data-pane="trend" aria-labelledby="trend-title" id="sec-trend">
             <div class="card-head">
               <div>
-                <h2 id="year-title">연도별 수익률 (연초 대비)</h2>
-                <p class="hint">연초대비 = 자산 ÷ (연초 자산 + 올해 순입금) − 1 · 입출금 효과를 뺀 그해 수익률</p>
+                <h2 id="trend-title">자산 추이</h2>
+                <p class="hint">원금 위로 칠해진 부분이 수익금입니다 (빨강 = 수익, 파랑 = 손실)</p>
+              </div>
+              <div class="seg small" id="return-mode" role="group" aria-label="수익률 기준">
+                <button type="button" data-mode="simple">단순 수익률</button>
+                <button type="button" data-mode="twr">시간가중(TWR)</button>
               </div>
             </div>
-            <div class="range-row trend-accounts" id="year-accounts-row" hidden>
+
+            <div class="range-row trend-accounts" id="trend-accounts-row" hidden>
               <span class="hint">계좌</span>
-              <div class="seg small chips scroll-chips" id="year-accounts" role="group" aria-label="연도별 수익률 계좌 (여러 개 선택)"></div>
+              <div class="seg small chips scroll-chips" id="trend-accounts" role="group" aria-label="자산 추이 계좌 (여러 개 선택)"></div>
             </div>
-            <div class="year-grid">
-              <div class="table-wrap"><table id="year-table" class="data"></table></div>
-              <div>
-                <div class="ytd-toolbar" id="ytd-toolbar">
-                  <div class="seg small" id="ytd-preset" role="group" aria-label="표시 연도 범위" hidden></div>
-                  <div class="legend ytd-chips" id="ytd-legend" role="group" aria-label="연도 선택"></div>
-                </div>
-                <div class="chart-box mid"><canvas id="ytd-chart" aria-label="연도별 연초 대비 수익률 추이"></canvas></div>
-                <p class="hint" id="ytd-note"></p>
+            <p class="hint" id="trend-accounts-note" hidden></p>
+
+            <div class="range-row">
+              <div class="seg small scroll-chips" id="preset-seg" role="group" aria-label="기간"></div>
+              <div class="date-range">
+                <input type="date" id="a-start" aria-label="기간 시작일" />
+                <span>~</span>
+                <input type="date" id="a-end" aria-label="기간 종료일" />
               </div>
+              <label class="check"><input type="checkbox" id="compare-toggle" /> 다른 기간과 비교</label>
+            </div>
+
+            <div class="range-row compare-row" id="compare-row" hidden>
+              <span class="tag tag-b">비교 기간</span>
+              <div class="seg small" role="group" aria-label="비교 기간 제안">
+                <button type="button" id="b-prev">직전 기간</button>
+                <button type="button" id="b-lastyear">전년 동기</button>
+              </div>
+              <div class="date-range">
+                <input type="date" id="b-start" aria-label="비교 기간 시작일" />
+                <span>~</span>
+                <input type="date" id="b-end" aria-label="비교 기간 종료일" />
+              </div>
+            </div>
+
+            <div class="legend" id="trend-legend"></div>
+            <div class="chart-stack">
+              <div class="chart-box tall"><canvas id="value-chart" aria-label="평가금과 원금 추이"></canvas></div>
+              <div class="chart-box short"><canvas id="return-chart" aria-label="수익률 추이"></canvas></div>
+            </div>
+
+            <div id="period-stats"></div>
+
+            <div id="compare-panel" hidden>
+              <h3>기간별 누적 수익률 (시간가중, 시작일 = 0%)</h3>
+              <div class="legend" id="compare-legend"></div>
+              <div class="chart-box mid"><canvas id="compare-chart" aria-label="기간 비교 수익률"></canvas></div>
             </div>
           </section>
 
