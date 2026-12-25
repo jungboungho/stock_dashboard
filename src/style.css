@@ -20,6 +20,8 @@
   --down-soft: rgba(49, 130, 246, 0.11);
   --up-fill: rgba(240, 68, 82, 0.18);
   --down-fill: rgba(49, 130, 246, 0.18);
+  --up-flash: rgba(240, 68, 82, 0.16);
+  --down-flash: rgba(49, 130, 246, 0.16);
 
   --principal: #8b95a1;
   --principal-fill: rgba(139, 149, 161, 0.14);
@@ -67,6 +69,8 @@
     --down-soft: rgba(92, 162, 255, 0.16);
     --up-fill: rgba(246, 101, 112, 0.22);
     --down-fill: rgba(92, 162, 255, 0.22);
+    --up-flash: rgba(246, 101, 112, 0.22);
+    --down-flash: rgba(92, 162, 255, 0.22);
     --principal: #77808c;
     --principal-fill: rgba(119, 128, 140, 0.18);
     --value-line: #5ca2ff;
@@ -106,6 +110,8 @@
   --down-soft: rgba(92, 162, 255, 0.16);
   --up-fill: rgba(246, 101, 112, 0.22);
   --down-fill: rgba(92, 162, 255, 0.22);
+  --up-flash: rgba(246, 101, 112, 0.22);
+  --down-flash: rgba(92, 162, 255, 0.22);
   --principal: #77808c;
   --principal-fill: rgba(119, 128, 140, 0.18);
   --value-line: #5ca2ff;
@@ -428,12 +434,22 @@ h3 {
   color: var(--text-primary);
 }
 .live-dot {
+  position: relative;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--text-muted);
   opacity: 0.45;
   flex: none;
+}
+.live-dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0;
+  pointer-events: none;
 }
 .live-btn[aria-pressed='true'] {
   background: rgba(16, 185, 129, 0.12);
@@ -447,17 +463,194 @@ h3 {
 }
 .live-btn[aria-pressed='true'] .live-dot {
   background: #10b981;
+  color: #10b981;
   opacity: 1;
-  animation: live-pulse 1.8s ease-in-out infinite;
 }
-@keyframes live-pulse {
-  0%, 100% {
-    opacity: 1;
+[data-theme='dark'] .live-btn[aria-pressed='true'] .live-dot {
+  background: #34d399;
+  color: #34d399;
+}
+.live-btn[data-state='idle'] {
+  background: rgba(217, 119, 6, 0.1);
+  border-color: rgba(217, 119, 6, 0.3);
+  color: #b45309;
+}
+[data-theme='dark'] .live-btn[data-state='idle'] {
+  background: rgba(251, 191, 36, 0.14);
+  border-color: rgba(251, 191, 36, 0.3);
+  color: #fbbf24;
+}
+.live-btn[data-state='idle'] .live-dot {
+  background: #d97706;
+  color: #d97706;
+  opacity: 0.85;
+}
+[data-theme='dark'] .live-btn[data-state='idle'] .live-dot {
+  background: #fbbf24;
+  color: #fbbf24;
+}
+/* 실제 /quotes 응답 도착 시 1회 레이더 리플 + 배지 하트비트 */
+.live-btn.live-beat {
+  animation: live-btn-beat 520ms ease-out;
+}
+.live-btn.live-beat .live-dot::after {
+  animation: live-ripple 660ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.live-btn.live-beat-move .live-dot::after {
+  animation: live-ripple-strong 680ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes live-ripple {
+  0% {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(2.9);
+    opacity: 0;
+  }
+}
+@keyframes live-ripple-strong {
+  0% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(3.5);
+    opacity: 0;
+  }
+}
+@keyframes live-btn-beat {
+  0% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.28);
+  }
+  100% {
+    box-shadow: 0 0 0 5px rgba(16, 185, 129, 0);
+  }
+}
+.asof-live {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.asof-live.asof-beat {
+  animation: asof-flash 520ms ease-out;
+}
+@keyframes asof-flash {
+  0% {
+    color: #059669;
+  }
+  100% {
+    color: var(--text-secondary);
+  }
+}
+[data-theme='dark'] .asof-live.asof-beat {
+  animation: asof-flash-dark 520ms ease-out;
+}
+@keyframes asof-flash-dark {
+  0% {
+    color: #34d399;
+  }
+  100% {
+    color: var(--text-secondary);
+  }
+}
+
+/* ── 실시간 시세 틱 이펙트 (홈 롤링 + 보유/관심 방향성 플래시) ── */
+.hero-value.tick-text-up {
+  animation: tick-text-up 580ms ease-out;
+}
+.hero-value.tick-text-down {
+  animation: tick-text-down 580ms ease-out;
+}
+@keyframes tick-text-up {
+  0% {
+    color: var(--up);
+  }
+  100% {
+    color: var(--text-primary);
+  }
+}
+@keyframes tick-text-down {
+  0% {
+    color: var(--down);
+  }
+  100% {
+    color: var(--text-primary);
+  }
+}
+.hero-pill.tick-pill-up,
+.hero-pill.tick-pill-down {
+  animation: hero-pill-pop 440ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes hero-pill-pop {
+  0% {
     transform: scale(1);
   }
-  50% {
-    opacity: 0.45;
-    transform: scale(0.85);
+  35% {
+    transform: scale(1.045);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.acct-pill.tick-pill-up {
+  animation: acct-flash-up 580ms ease-out;
+}
+.acct-pill.tick-pill-down {
+  animation: acct-flash-down 580ms ease-out;
+}
+@keyframes acct-flash-up {
+  0% {
+    background: var(--up-flash);
+    border-color: var(--up);
+  }
+  100% {
+    background: var(--surface);
+    border-color: var(--border);
+  }
+}
+@keyframes acct-flash-down {
+  0% {
+    background: var(--down-flash);
+    border-color: var(--down);
+  }
+  100% {
+    background: var(--surface);
+    border-color: var(--border);
+  }
+}
+.stock-card.tick-up {
+  animation: tick-bg-up 560ms ease-out;
+}
+.stock-card.tick-down {
+  animation: tick-bg-down 560ms ease-out;
+}
+.stock-card.tick-up .sc-value {
+  animation: tick-text-up 560ms ease-out;
+}
+.stock-card.tick-down .sc-value {
+  animation: tick-text-down 560ms ease-out;
+}
+table.data tbody tr.tick-row-up td {
+  animation: tick-bg-up 560ms ease-out;
+}
+table.data tbody tr.tick-row-down td {
+  animation: tick-bg-down 560ms ease-out;
+}
+@keyframes tick-bg-up {
+  0% {
+    background-color: var(--up-flash);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+@keyframes tick-bg-down {
+  0% {
+    background-color: var(--down-flash);
+  }
+  100% {
+    background-color: transparent;
   }
 }
 
@@ -1002,7 +1195,8 @@ table.data tfoot td {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  padding: 14px 4px;
+  padding: 14px 8px;
+  margin: 0 -4px;
   border-bottom: 1px solid var(--grid);
   cursor: pointer;
   transition: background 0.12s ease;
@@ -1853,7 +2047,22 @@ th.drop-target {
   .dialog,
   .menu,
   .icon-btn.spinning svg,
-  .live-btn[aria-pressed='true'] .live-dot {
+  .live-btn.live-beat,
+  .live-btn.live-beat .live-dot::after,
+  .live-btn.live-beat-move .live-dot::after,
+  .asof-live.asof-beat,
+  .hero-value.tick-text-up,
+  .hero-value.tick-text-down,
+  .hero-pill.tick-pill-up,
+  .hero-pill.tick-pill-down,
+  .acct-pill.tick-pill-up,
+  .acct-pill.tick-pill-down,
+  .stock-card.tick-up,
+  .stock-card.tick-down,
+  .stock-card.tick-up .sc-value,
+  .stock-card.tick-down .sc-value,
+  table.data tbody tr.tick-row-up td,
+  table.data tbody tr.tick-row-down td {
     animation: none;
   }
 }

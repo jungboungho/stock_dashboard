@@ -55,6 +55,7 @@ import {
 import { openConfirm, openForm, parseNumber } from './ui/dialog';
 import { openPhotoReview, recognizeImages } from './ui/photo';
 import { initPwa } from './ui/pwa';
+import { animateHeroValue, cancelHeroAnimation, computeTickDiff, pulseLiveHeartbeat, setLiveBadgeState, type LiveSnapshot, type TickDiff } from './ui/liveFx';
 import {
   addMarketItems,
   marketInfo,
@@ -720,21 +721,23 @@ function buildControls() {
 function updateAsofLabel() {
   const synced = excelBook?.holdings.syncedAt;
   const quoted = excelBook?.holdings.asOf;
-  const latestQuote = quoted && (!synced || quoted > synced);
-  const updated = latestQuote
-    ? `${liveTimeLabel(quoted)} 시세`
-    : model.updatedAt
-      ? synced
-        ? `${timeLabel(synced)} 동기화`
-        : `${model.updatedAt.slice(0, 10)} 불러옴`
-      : '';
-  $('asof').textContent = [
-    model.source === 'dummy' ? '샘플 데이터' : model.sourceLabel,
-    `${model.asOf} 기준`,
-    updated,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const watchQuoted = excelBook?.watchlist.quotedAt;
+  const latestTime = [quoted, activeTab === 'watchlist' ? watchQuoted : undefined].filter(Boolean).sort().at(-1);
+  const isLiveQuote = Boolean(latestTime && (!synced || latestTime > synced));
+  const asofEl = $('asof');
+  if (model.source === 'dummy') {
+    asofEl.textContent = `샘플 데이터 · ${model.asOf} 기준`;
+    return;
+  }
+  const timePart = isLiveQuote
+    ? `<span class="asof-live">${escapeHtml(liveTimeLabel(latestTime!))} 시세</span>`
+    : synced
+      ? `<span class="asof-live">${escapeHtml(timeLabel(synced))} 동기화</span>`
+      : model.updatedAt
+        ? `${escapeHtml(model.updatedAt.slice(0, 10))} 불러옴`
+        : '';
+  const tail = [escapeHtml(excelBook?.fileName ?? model.sourceLabel), `${escapeHtml(model.asOf)} 기준`].filter(Boolean).join(' · ');
+  asofEl.innerHTML = timePart ? `${timePart} · ${tail}` : tail;
 }
 
 function buildSourceControls() {
@@ -742,7 +745,7 @@ function buildSourceControls() {
   updateAsofLabel();
   const canLive = Boolean(excelBook && loadSyncSettings()?.token);
   $('live-btn').hidden = !canLive;
-  $('live-btn').setAttribute('aria-pressed', String(liveMode));
+  setLiveBadgeState($('live-btn'), !liveMode ? 'off' : isQuoteTab(activeTab) ? 'active' : 'idle');
   $('menu-clear').hidden = model.source === 'dummy';
   $('more-clear-row').hidden = model.source === 'dummy';
   const syncText = loadSyncSettings()
@@ -866,7 +869,8 @@ function signed(n: number, text: string) {
   return `<span class="${tone(n)}">${arrow(n)} ${text}</span>`;
 }
 
-function renderKpis() {
+function renderKpis(diff?: TickDiff) {
+  if (!diff?.totalDir) cancelHeroAnimation();
   const last = snaps.at(-1);
   if (!last) {
     $('kpis').innerHTML = '<div class="hero-card"><div class="hero-label">데이터가 없습니다</div></div>';
@@ -904,19 +908,22 @@ function renderKpis() {
       acctBar = `<div class="home-accounts" aria-label="계좌별 바로가기">${accs
         .map((a) => {
           const v = totals[a].value + totals[a].cash;
-          return `<button type="button" class="acct-pill" data-act="jump-account" data-account="${escapeHtml(a)}"><span>${escapeHtml(a)}</span><strong>${wonShort(v)}</strong></button>`;
+          const accDir = diff?.accountDirs[a];
+          const cls = accDir ? ` tick-pill-${accDir}` : '';
+          return `<button type="button" class="acct-pill${cls}" data-act="jump-account" data-account="${escapeHtml(a)}"><span>${escapeHtml(a)}</span><strong>${wonShort(v)}</strong></button>`;
         })
         .join('')}</div>`;
     }
   }
 
+  const pillTick = diff?.totalDir ? ` tick-pill-${diff.totalDir}` : '';
   $('kpis').innerHTML = `<div class="hero-card">
       <div class="hero-top">
         <div>
           <div class="hero-label">${monthly ? '내 총자산' : '총 평가금'}</div>
-          <div class="hero-value">${won(last.value)}</div>
+          <div class="hero-value" id="hero-value">${won(last.value)}</div>
           <div class="hero-profit-row">
-            <span class="hero-pill ${tone(last.profit)}">${wonSigned(last.profit)} (${pctSigned(last.simpleReturn)})</span>
+            <span class="hero-pill ${tone(last.profit)}${pillTick}">${wonSigned(last.profit)} (${pctSigned(last.simpleReturn)})</span>
             <span class="hero-delta">${monthly ? shortDate(prev.date) : '전일'} 대비 ${signed(change, wonSigned(change))}</span>
           </div>
         </div>
@@ -925,6 +932,10 @@ function renderKpis() {
         .map((m) => `<div class="hero-metric"><div class="label">${m.label}</div><div class="value">${m.value}</div><div class="delta">${m.delta}</div></div>`)
         .join('')}</div>
     </div>${acctBar}`;
+
+  if (diff?.totalDir && diff.totalFrom !== null && diff.totalTo !== null) {
+    animateHeroValue($('hero-value'), diff.totalFrom, diff.totalTo, diff.totalDir, won);
+  }
 }
 
 /** 자산 추이용 스냅샷: 전체, 또는 고른 계좌들의 합 */
@@ -1751,6 +1762,33 @@ function sleepForLoop(gen: number, ms: number): Promise<void> {
   });
 }
 
+/** 현재 화면 자산 · 보유종목 · 관심종목 스냅샷 (직전 틱과 비교해 플래시/롤링 계산용) */
+function captureLiveSnapshot(): LiveSnapshot {
+  const accountValues: Record<string, number> = {};
+  const holdingValues: Record<string, { price: number | null; valueKRW: number }> = {};
+  const watchPrices: Record<string, number | null> = {};
+  if (excelBook && model.source === 'excel') {
+    const usdKrw = model.usdKrw;
+    for (const [acc, t] of Object.entries(accountTotals(excelBook.holdings, usdKrw))) {
+      accountValues[acc] = t.value + t.cash;
+    }
+    for (const r of excelBook.holdings.rows) {
+      const fx = r.currency === 'USD' ? usdKrw : 1;
+      const valueKRW = r.quantity * (r.price ?? r.avgPrice) * fx;
+      holdingValues[`${r.account}:${holdingKey(r)}`] = { price: r.price, valueKRW };
+    }
+    for (const i of excelBook.watchlist.items) {
+      watchPrices[`${i.group}:${i.code}`] = i.price ?? null;
+    }
+  }
+  return {
+    totalValue: snaps.at(-1)?.value ?? null,
+    accountValues,
+    holdingValues,
+    watchPrices,
+  };
+}
+
 async function executeLiveQuote(req: VisibleQuoteReq): Promise<boolean> {
   if (!excelBook || syncing || quoting) return false;
   const settings = loadSyncSettings();
@@ -1759,6 +1797,7 @@ async function executeLiveQuote(req: VisibleQuoteReq): Promise<boolean> {
   try {
     const res = await fetchQuotes(settings, req.targets, req.includeFx);
     if (!excelBook || syncing) return false;
+    const prevSnap = captureLiveSnapshot();
     const fetchedNow = Date.now();
     for (const t of req.targets) {
       if (!isLiveMovable(t.code, t.currency) && res.prices[t.code] > 0) closedFetchedAt.set(t.code, fetchedNow);
@@ -1767,7 +1806,10 @@ async function executeLiveQuote(req: VisibleQuoteReq): Promise<boolean> {
       excelBook.watchlist = applyWatchQuotes(excelBook.watchlist, res);
       liveDirtySave = true;
       flushLiveSave();
-      if (activeTab === 'watchlist') renderWatchlist();
+      const diff = computeTickDiff(prevSnap, captureLiveSnapshot());
+      updateAsofLabel();
+      if (activeTab === 'watchlist') renderWatchlist(diff);
+      pulseLiveHeartbeat(document.getElementById('live-btn'), $('asof'), diff.changedCount);
     } else {
       const next = applyQuotes(excelBook.holdings, res);
       excelBook.holdings = next;
@@ -1775,10 +1817,12 @@ async function executeLiveQuote(req: VisibleQuoteReq): Promise<boolean> {
       liveDirtySave = true;
       flushLiveSave();
       recomputeAccount();
+      const diff = computeTickDiff(prevSnap, captureLiveSnapshot());
       updateAsofLabel();
       // 차트 깜빡임 방지: 실시간 루프에서는 숫자 · 카드 · 표만 가볍게 갱신
-      if (activeTab === 'home') renderKpis();
-      else if (activeTab === 'holdings') renderHoldings();
+      if (activeTab === 'home') renderKpis(diff);
+      else if (activeTab === 'holdings') renderHoldings(diff);
+      pulseLiveHeartbeat(document.getElementById('live-btn'), $('asof'), diff.changedCount);
     }
     return true;
   } catch {
@@ -1800,10 +1844,12 @@ async function runLiveLoop(gen: number, continuous: boolean) {
     const req = visibleQuoteRequest(activeTab, tick > 0);
     if (!req) {
       if (!continuous || !liveMode) return;
+      setLiveBadgeState(document.getElementById('live-btn'), 'idle');
       // 보이는 종목이 모두 장 마감(예: 야간 국내 전용 계좌)이면 30초마다 개장 여부만 확인
       await sleepForLoop(gen, LIVE_IDLE_SLEEP_MS);
       continue;
     }
+    if (liveMode) setLiveBadgeState(document.getElementById('live-btn'), 'active');
     const started = Date.now();
     const ok = await executeLiveQuote(req);
     tick += 1;
@@ -1849,14 +1895,14 @@ function setLiveMode(on: boolean) {
   } catch {
     /* 무시 */
   }
-  const btn = document.getElementById('live-btn');
-  if (btn) btn.setAttribute('aria-pressed', String(on));
+  setLiveBadgeState(document.getElementById('live-btn'), !on ? 'off' : isQuoteTab(activeTab) ? 'active' : 'idle');
   if (on) startTabQuotes(true);
   else stopLiveLoop();
 }
 
 function onTabActivated(tab: AppTab) {
   if (!liveReady) return;
+  setLiveBadgeState(document.getElementById('live-btn'), !liveMode ? 'off' : isQuoteTab(tab) ? 'active' : 'idle');
   if (!isQuoteTab(tab)) {
     stopLiveLoop();
     return;
@@ -1871,8 +1917,7 @@ function onFilterChanged() {
 
 function initLiveQuotes() {
   liveReady = true;
-  const btn = document.getElementById('live-btn');
-  if (btn) btn.setAttribute('aria-pressed', String(liveMode));
+  setLiveBadgeState(document.getElementById('live-btn'), !liveMode ? 'off' : isQuoteTab(activeTab) ? 'active' : 'idle');
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       stopLiveLoop();
@@ -1926,6 +1971,7 @@ async function runSyncOnce() {
   showNote('NH 계좌 잔고와 현재가를 가져오는 중…');
   try {
     const book = excelBook;
+    const prevSnap = captureLiveSnapshot();
     const res = await fetchSync(settings, book.holdings, book.holdings.syncedAccounts, watchQuoteTargets(book.watchlist));
     book.watchlist = applyWatchQuotes(book.watchlist, res);
     const next = applySync(book.holdings, res);
@@ -1946,6 +1992,11 @@ async function runSyncOnce() {
     for (const r of next.rows) if (r.code && !isLiveMovable(r.code, r.currency)) closedFetchedAt.set(r.code, syncedNow);
     for (const w of book.watchlist.items) if (w.code && !isLiveMovable(w.code, w.currency)) closedFetchedAt.set(w.code, syncedNow);
     holdingsChanged(next);
+    const diff = computeTickDiff(prevSnap, captureLiveSnapshot());
+    if (activeTab === 'home') renderKpis(diff);
+    else if (activeTab === 'holdings') renderHoldings(diff);
+    else if (activeTab === 'watchlist') renderWatchlist(diff);
+    pulseLiveHeartbeat(document.getElementById('live-btn'), $('asof'), diff.changedCount);
     const apiNames = res.accounts.map((a) => a.name);
     const priced = new Set(next.rows.filter((r) => !apiNames.includes(r.account) && r.code && res.prices[r.code]).map((r) => r.code)).size;
     const accounts = res.accounts.map((a) => `${a.name} ${a.rows.length}종목`).join(', ');
@@ -2447,7 +2498,7 @@ function renderDividendSection() {
 
 // ─── 보유 종목 ───────────────────────────────────────────────
 
-function renderHoldings() {
+function renderHoldings(diff?: TickDiff) {
   const excel = !!excelBook && model.source === 'excel';
   $('hold-toolbar').hidden = !excel;
   let ps = positions().sort((a, b) => b.valueKRW - a.valueKRW);
@@ -2526,11 +2577,13 @@ function renderHoldings() {
     <tbody>${ps
       .map((p) => {
         const acc = p.accountId ?? '';
+        const dir = diff?.holdingDirs[`${acc}:${p.key}`];
+        const rowCls = dir ? ` class="tick-row-${dir}"` : '';
         const actions = excel
           ? `<button type="button" class="mini" data-act="edit-holding" data-account="${escapeHtml(acc)}" data-key="${escapeHtml(p.key)}" aria-label="${escapeHtml(p.name)} 수정">✎</button>
              <button type="button" class="mini danger" data-act="delete-holding" data-account="${escapeHtml(acc)}" data-key="${escapeHtml(p.key)}" aria-label="${escapeHtml(p.name)} 삭제">✕</button>`
           : `<button type="button" class="mini" data-act="edit-stock" data-key="${escapeHtml(p.key)}" aria-label="${escapeHtml(p.name)} 수정">✎</button>`;
-        return `<tr>
+        return `<tr${rowCls}>
           <td>${escapeHtml(p.name)}${p.code && p.code !== p.name ? `<span class="code">${escapeHtml(p.code)}</span>` : ''}${p.manual ? ' <span class="chip">직접</span>' : ''}</td>
           ${cols.map((c) => `<td${meta.get(c)!.left ? ' class="left"' : ''}>${cell(c, p)}</td>`).join('')}
           <td class="actions">${actions}</td>
@@ -2544,6 +2597,8 @@ function renderHoldings() {
       const profit = p.valueKRW - p.costKRW;
       const rate = p.costKRW > 0 ? profit / p.costKRW : 0;
       const acc = p.accountId ?? '';
+      const dir = diff?.holdingDirs[`${acc}:${p.key}`];
+      const cardTick = dir ? ` tick-${dir}` : '';
       const accChip = multi ? `<span class="chip">${escapeHtml(excel ? acc : acc ? accountName(acc) : '-')}</span>` : '';
       const grp = groupNameOf(p.key);
       const grpChip = grp && grp !== UNGROUPED ? `<span class="chip">${escapeHtml(grp)}</span>` : '';
@@ -2553,7 +2608,7 @@ function renderHoldings() {
       const dailyLine = hasRate
         ? `<div class="sc-extra"><span class="nowrap">오늘 ${rateFmt(p.change)}</span><span class="sc-dot">·</span><span class="nowrap">종가 ${rateFmt(p.closeChange)}</span></div>`
         : '';
-      return `<div class="stock-card" data-key="${escapeHtml(p.key)}" data-account="${escapeHtml(acc)}" role="button" tabindex="0">
+      return `<div class="stock-card${cardTick}" data-key="${escapeHtml(p.key)}" data-account="${escapeHtml(acc)}" role="button" tabindex="0">
         <div class="sc-left">
           <div class="sc-title-row">
             <span class="sc-name">${escapeHtml(p.name)}</span>
@@ -2680,7 +2735,7 @@ function watchChanged(next: Watchlist) {
   renderWatchlist();
 }
 
-function renderWatchlist() {
+function renderWatchlist(diff?: TickDiff) {
   // 엑셀을 불러오기 전에는 샘플 목록을 읽기 전용으로 (그룹 고르기만 됨)
   const on = !!excelBook && model.source === 'excel';
   for (const id of ['watch-add', 'watch-group-add']) $(id).hidden = !on;
@@ -2732,7 +2787,9 @@ function renderWatchlist() {
     <tbody>${items
       .map((i) => {
         const g = i.group || WATCH_UNGROUPED;
-        return `<tr>
+        const dir = diff?.watchDirs[`${i.group}:${i.code}`];
+        const rowCls = dir ? ` class="tick-row-${dir}"` : '';
+        return `<tr${rowCls}>
           <td>${escapeHtml(i.name)}${i.name === i.code || marketKind(i.code) ? '' : `<span class="code">${escapeHtml(i.code)}</span>`}${tag(i)}</td>
           <td class="left"><span class="chip">${escapeHtml(g)}</span></td>
           <td>${price(i.price, i)}</td>
@@ -2751,8 +2808,10 @@ function renderWatchlist() {
   $('watch-cards').innerHTML = items
     .map((i) => {
       const g = i.group || WATCH_UNGROUPED;
+      const dir = diff?.watchDirs[`${i.group}:${i.code}`];
+      const cardTick = dir ? ` tick-${dir}` : '';
       const closeInfo = i.close != null ? `종가 ${price(i.close, i)}${i.closeChange != null ? ` (${pctSigned(i.closeChange)})` : ''}` : '';
-      return `<div class="stock-card">
+      return `<div class="stock-card${cardTick}">
         <div class="sc-left">
           <div class="sc-title-row">
             <span class="sc-name">${escapeHtml(i.name)}</span>
