@@ -29,6 +29,18 @@ export function makePortfolioModel(
     const c = data.prices.find((p) => p.code === code)?.closes;
     return c && c.length > 1 && c.at(-2)! > 0 ? c.at(-1)! / c.at(-2)! - 1 : null;
   };
+  /** 미국 종목 샘플: 정규장 종가 대비 소폭의 주간·애프터마켓 변동차 표현 */
+  const afterHoursDelta = (code: string) => {
+    const hash = [...code].reduce((s, ch) => s + ch.charCodeAt(0), 0);
+    return (((hash % 9) - 4) * 0.0012) || 0.0015;
+  };
+  const nameToId = new Map(data.accounts.map((a) => [a.name, a.id]));
+
+  const snapshots = (ids: string[]) => {
+    const k = idsKey(ids);
+    if (!snapCache.has(k)) snapCache.set(k, computeSnapshots(data, ids));
+    return snapCache.get(k)!;
+  };
 
   return {
     source: opts.source,
@@ -44,16 +56,22 @@ export function makePortfolioModel(
       { id: 'account', label: '계좌' },
     ],
     hasDividends: true,
-    goal: null,
+    goal: 0.1,
     usdKrw: data.fx.rates.at(-1)!,
-    snapshots(ids) {
-      const k = idsKey(ids);
-      if (!snapCache.has(k)) snapCache.set(k, computeSnapshots(data, ids));
-      return snapCache.get(k)!;
+    snapshots,
+    trendAccounts: data.accounts.map((a) => a.name),
+    accountSnapshots(names) {
+      const ids = names.map((n) => nameToId.get(n)).filter((id): id is string => Boolean(id));
+      return snapshots(ids.length ? ids : data.accounts.map((a) => a.id));
     },
     positions(ids) {
       return holdings(ids).holdings.map((h) => {
         const fx = h.instrument.currency === 'USD' ? h.valueKRW / (h.price * h.quantity) : 1;
+        const closeChange = changeOf(h.instrument.code);
+        const isUsd = h.instrument.currency === 'USD';
+        const delta = isUsd ? afterHoursDelta(h.instrument.code) : 0;
+        const close = isUsd ? Math.round((h.price / (1 + delta)) * 100) / 100 : h.price;
+        const change = closeChange == null ? null : isUsd ? (1 + closeChange) * (1 + delta) - 1 : closeChange;
         return {
           key: h.instrument.code,
           name: h.instrument.name,
@@ -63,9 +81,9 @@ export function makePortfolioModel(
           quantity: h.quantity,
           avgPrice: h.avgCostKRW / fx,
           price: h.price,
-          change: changeOf(h.instrument.code),
-          close: h.price,
-          closeChange: changeOf(h.instrument.code),
+          change,
+          close,
+          closeChange,
           costKRW: h.costKRW,
           valueKRW: h.valueKRW,
           attrs: { assetClass: h.instrument.assetClass, region: h.instrument.region, sector: h.instrument.sector },

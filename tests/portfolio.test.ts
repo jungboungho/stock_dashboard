@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { PortfolioData } from '../src/data/provider';
-import { generateDummy } from '../src/data/dummy';
+import { DUMMY_END, DUMMY_START, generateDummy } from '../src/data/dummy';
+import { makeDummyModel } from '../src/data/dummyModel';
+import { yearlyReturns } from '../src/domain/yearly';
 import { computeHoldings, computeSnapshots, groupHoldings, periodStats, rebasedReturns, summarizeDividends } from '../src/domain/portfolio';
 import { lastYearRange, presetRange, previousRange } from '../src/domain/period';
 import type { Transaction } from '../src/types';
@@ -136,10 +138,24 @@ describe('더미 데이터', () => {
   });
 
   it('배당 합계 일치', () => {
-    const sum = summarizeDividends(d.transactions, '2026-11-20');
+    const sum = summarizeDividends(d.transactions, DUMMY_END);
     const total = d.transactions.filter((t) => t.type === 'DIVIDEND').reduce((s, t) => s + t.amountKRW, 0);
     expect(sum.byYear.reduce((s, y) => s + y.amount, 0)).toBe(total);
     expect(sum.byMonth.reduce((s, y) => s + y.amount, 0)).toBe(total);
+  });
+
+  it('makeDummyModel은 4개년(2023~2026) · 4개 계좌 필터 · 목표 10% · 미국 오늘/종가 등락률을 제공한다', () => {
+    const m = makeDummyModel(data);
+    expect(m.asOf).toBe(DUMMY_END);
+    expect(DUMMY_START).toBe('2023-01-02');
+    expect(m.goal).toBe(0.1);
+    expect(m.trendAccounts).toEqual(['종합매매', 'ISA', '연금저축', 'IRP']);
+    const years = yearlyReturns(m.snapshots(ids), undefined, m.asOf);
+    expect(years.map((y) => y.year)).toEqual([2023, 2024, 2025, 2026]);
+    const isaSnaps = m.accountSnapshots?.(['ISA']) ?? [];
+    expect(isaSnaps.length).toBeGreaterThan(200);
+    const usd = m.positions(ids).find((p) => p.currency === 'USD')!;
+    expect(usd.change).not.toBe(usd.closeChange);
   });
 });
 

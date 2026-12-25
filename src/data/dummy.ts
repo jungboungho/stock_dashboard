@@ -34,6 +34,7 @@ const ACCOUNTS: Account[] = [
   { id: 'A1', name: '종합매매', institution: '가상증권', type: '위탁' },
   { id: 'A2', name: 'ISA', institution: '가상증권', type: 'ISA' },
   { id: 'A3', name: '연금저축', institution: '가상투자증권', type: '연금저축' },
+  { id: 'A4', name: 'IRP', institution: '가상퇴직증권', type: 'IRP' },
 ];
 
 interface AccountPlan {
@@ -68,10 +69,17 @@ const PLANS: AccountPlan[] = [
     taxFreeDividend: true,
     targets: { '360750': 0.6, '148070': 0.4 },
   },
+  {
+    accountId: 'A4',
+    initial: 4_000_000,
+    monthly: 300_000,
+    taxFreeDividend: true,
+    targets: { '360750': 0.5, '069500': 0.2, '148070': 0.3 },
+  },
 ];
 
-export const DUMMY_START: ISODate = '2024-01-02';
-export const DUMMY_END: ISODate = '2026-11-20';
+export const DUMMY_START: ISODate = '2023-01-02';
+export const DUMMY_END: ISODate = '2026-12-24';
 
 const FEE = { KRW: 0.00015, USD: 0.001 };
 const DIV_TAX = { KRW: 0.154, USD: 0.15 };
@@ -122,7 +130,7 @@ export interface DummyDataset {
   fx: FxSeries;
 }
 
-export function generateDummy(seed = 20240102): DummyDataset {
+export function generateDummy(seed = 20230102): DummyDataset {
   const rand = rng(seed);
   const dates = businessDays(DUMMY_START, DUMMY_END);
   const dt = 1 / 252;
