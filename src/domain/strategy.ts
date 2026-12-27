@@ -188,14 +188,22 @@ export function strategyFromText(text: string): StrategyConfig | null {
 
 const CODE_2X = new Set(['418660', 'QLD', 'TQQQ']);
 const CODE_SCHD = new Set(['SCHD']);
+/** 국내 상장 미국배당다우존스 ETF (ISA에서는 SCHD 동급으로 취급, 연금·IRP에서는 TOP10 교체 대상) */
+const CODE_KR_SCHD = new Set(['458730', '446720', '402970', '489250']);
 const CODE_TECH1X = new Set(['381170', '379810', '133690', 'QQQM', 'QQQ']);
 const CODE_SAFETY = new Set(['442570']);
 
-export function classifyPosition(p: Pick<Position, 'code' | 'name' | 'accountId'>): Exclude<StrategyBucketId, 'cash'> {
+export function classifyPosition(
+  p: Pick<Position, 'code' | 'name' | 'accountId'>,
+  accountName?: string,
+): Exclude<StrategyBucketId, 'cash'> {
   const code = (p.code ?? '').trim().toUpperCase();
   const name = (p.name ?? '').trim();
+  const acc = (accountName ?? p.accountId ?? '').replace(/\s+/g, '').toLowerCase();
+  const isPension = acc.includes('연금') || acc.includes('irp');
   if (CODE_2X.has(code) || /나스닥.*(2배|레버리지)|QQQ\s*2배|\bQLD\b/i.test(name)) return 'nasdaq2x';
   if (CODE_SCHD.has(code) || /슈왑\s*미국\s*배당|Schwab\s+US\s+Dividend/i.test(name)) return 'dividend';
+  if ((CODE_KR_SCHD.has(code) || (/미국배당다우존스/i.test(name) && !/커버드콜/i.test(name))) && !isPension) return 'dividend';
   if (CODE_TECH1X.has(code) || /테크\s*TOP\s*10|미국나스닥\s*100|\bQQQM?\b/i.test(name)) return 'tech1x';
   if (CODE_SAFETY.has(code) || /\bTDF\b|국고채/i.test(name)) return 'safety';
   return 'cleanup';
@@ -304,11 +312,11 @@ export function evaluateRegime(cfg: StrategyConfig, liveNdxPrice?: number | null
   }
 
   const bandDefs: { id: RegimeId; label: string; triggerPct: number; basePrice: number; target2xPct: number; action: string }[] = [
-    { id: 'ath20', label: '신고가 +20% 돌파', triggerPct: 20, basePrice: breakoutBase, target2xPct: cfg.bands.ath20, action: '과열 구간 2배 축소 → ISA 내부 1배 나스닥100 또는 SCHD' },
-    { id: 'ath10', label: '신고가 +10% 돌파', triggerPct: 10, basePrice: breakoutBase, target2xPct: cfg.bands.ath10, action: '하락장 증액분 회수 · 축소 후 새 고점 대비 -10%까지 쿨다운' },
+    { id: 'ath20', label: '신고가 +20% 돌파', triggerPct: 20, basePrice: breakoutBase, target2xPct: cfg.bands.ath20, action: '과열 2배 축소 → ISA TIGER 미국배당다우존스(SCHD) 우선 · 충족 후 나스닥1배' },
+    { id: 'ath10', label: '신고가 +10% 돌파', triggerPct: 10, basePrice: breakoutBase, target2xPct: cfg.bands.ath10, action: '과열 2배 축소(ISA 배당다우존스/나스닥1배) · 축소 후 새 고점 대비 -10%까지 쿨다운' },
     { id: 'base', label: '평시 (고점 ~ -9.9%)', triggerPct: 0, basePrice: ath, target2xPct: cfg.bands.base, action: '-5% 노이즈 무시 · 유지 (배당·신규입금으로만 부족 비중 보정)' },
-    { id: 'mdd10', label: 'MDD -10% 도달', triggerPct: -10, basePrice: ath, target2xPct: cfg.bands.mdd10, action: 'ISA 내부 대기 1배 → 2배 스위칭 우선 (부족 시 종합 활용)' },
-    { id: 'mdd20', label: 'MDD -20% 도달', triggerPct: -20, basePrice: ath, target2xPct: cfg.bands.mdd20, action: '종합 SCHD/배당·여력 자금 → QLD 확대' },
+    { id: 'mdd10', label: 'MDD -10% 도달', triggerPct: -10, basePrice: ath, target2xPct: cfg.bands.mdd10, action: 'ISA 대기(나스닥1배 → 배당다우존스) → 2배 스위칭 우선 (세금 0원)' },
+    { id: 'mdd20', label: 'MDD -20% 도달', triggerPct: -20, basePrice: ath, target2xPct: cfg.bands.mdd20, action: 'ISA 대기분 소진 후 종합 SCHD/여력 자금 → QLD 확대' },
     { id: 'mdd30', label: 'MDD -30% (상한선)', triggerPct: -30, basePrice: ath, target2xPct: cfg.bands.mdd30, action: '최대 상한선(Hard Cap) 도달 · 추가 레버리지 증액 금지' },
   ];
 
@@ -491,7 +499,7 @@ export function evaluateStrategy(params: {
   for (const p of positions) {
     const acc = accLabel(p.accountId);
     ensureAcc(acc).positions.push(p);
-    const bId = classifyPosition(p);
+    const bId = classifyPosition(p, acc);
     const b = bucketMap.get(bId)!;
     b.krw += p.valueKRW;
     b.items.push({ account: acc, code: p.code ?? p.key, name: p.name, valueKRW: p.valueKRW });
@@ -510,11 +518,24 @@ export function evaluateStrategy(params: {
   const pctOf = (krw: number) => (totalKRW > 0 ? (krw / totalKRW) * 100 : 0);
 
   // 현재 구간(MDD/신고가)을 반영한 실효 목표 비중 (합계 항상 100% 유지)
+  //  - 하락장(delta2x > 0): 배당주(SCHD)에서 우선 이동 (초과분은 tech1x에서 보정)
+  //  - 신고가 과열(delta2x < 0): SCHD 목표를 우선 30%(또는 평시 목표)까지 채우고, 남은 축소분은 나스닥 1배(tech1x) 대기로 배정
   const delta2x = regime.target2xPct - config.targets.nasdaq2x;
-  const rawDiv = config.targets.dividend - delta2x;
-  const effDiv = Math.max(0, Math.round(rawDiv * 10) / 10);
-  const divOverflow = rawDiv < 0 ? -rawDiv : 0;
-  const effTech1x = Math.max(0, Math.round((config.targets.tech1x - divOverflow) * 10) / 10);
+  let effDiv: number;
+  let effTech1x: number;
+  if (delta2x >= 0) {
+    const rawDiv = config.targets.dividend - delta2x;
+    effDiv = Math.max(0, Math.round(rawDiv * 10) / 10);
+    const divOverflow = rawDiv < 0 ? -rawDiv : 0;
+    effTech1x = Math.max(0, Math.round((config.targets.tech1x - divOverflow) * 10) / 10);
+  } else {
+    const reduce = -delta2x;
+    const divCap = Math.max(config.targets.dividend, 30);
+    const toDiv = Math.min(reduce, Math.max(0, divCap - config.targets.dividend));
+    const to1x = reduce - toDiv;
+    effDiv = Math.round((config.targets.dividend + toDiv) * 10) / 10;
+    effTech1x = Math.round((config.targets.tech1x + to1x) * 10) / 10;
+  }
   const effTargets: Record<StrategyBucketId, number> = {
     nasdaq2x: regime.target2xPct,
     dividend: effDiv,
@@ -558,6 +579,18 @@ export function evaluateStrategy(params: {
   const effectiveExposurePct = Math.max(0, 100 + nasdaq2xPct - cashPct);
   const targetExposurePct = 100 + effTargets.nasdaq2x;
 
+  // 신고가 과열 축소(ath10/ath20) 시 ISA 한도 및 종합 초과분 사전 계산
+  const over2xKRW =
+    regime.id === 'ath10' || regime.id === 'ath20'
+      ? Math.max(0, bucketMap.get('nasdaq2x')!.krw - (totalKRW * regime.target2xPct) / 100)
+      : 0;
+  const isaEntry = [...byAccount.entries()].find(([name]) => normalizeAccountRole(name) === 'isa');
+  const isa2xTotalKRW = isaEntry
+    ? isaEntry[1].positions.filter((p) => classifyPosition(p, isaEntry[0]) === 'nasdaq2x').reduce((s, p) => s + p.valueKRW, 0)
+    : 0;
+  const schdNeedForTargetKRW = Math.max(0, (totalKRW * effTargets.dividend) / 100 - bucketMap.get('dividend')!.krw);
+  const generalOverflowReduceKRW = Math.max(0, over2xKRW - isa2xTotalKRW);
+
   // ── 계좌별 실행 액션 플랜 ──
   const roleOrder = { isa: 0, pension1: 1, irp: 2, pension2: 3, general: 4, other: 5 };
   const accountPlans: AccountPlaybook[] = [...byAccount.entries()]
@@ -574,40 +607,59 @@ export function evaluateStrategy(params: {
       let ruleSummary = '';
 
       if (role === 'isa') {
-        ruleSummary = 'TIGER 미국나스닥100레버리지(합성) 100% · MDD/신고가 동적 스위칭 본진';
+        ruleSummary = '나스닥2배(418660) 기본 100% · 상승 축소 시 TIGER 미국배당다우존스(SCHD) 우선 → 충족 시 나스닥1배(133690)';
         taxBadge = '비과세 · 9.9% 분리과세';
-        // ISA 정리 대상(커버드콜 · S&P500 등) vs 과열 축소 후 1배 나스닥100 대기 버퍼 구분
+        // ISA 정리 대상(커버드콜 · S&P500 등) vs 의도적 리밸런싱 버퍼(1배 나스닥100 · TIGER 미국배당다우존스=SCHD)
         const isaCleanup = data.positions.filter((p) => {
-          const b = classifyPosition(p);
-          return b !== 'nasdaq2x' && b !== 'tech1x';
+          const b = classifyPosition(p, acc);
+          return b !== 'nasdaq2x' && b !== 'tech1x' && b !== 'dividend';
         });
-        const isa1xBuffer = data.positions.filter((p) => classifyPosition(p) === 'tech1x');
-        const keep1xBuffer = regime.id === 'ath10' || regime.id === 'ath20' || config.cooldown || nasdaq2xPct >= regime.target2xPct - 1;
-        const toSell = keep1xBuffer ? isaCleanup : [...isaCleanup, ...isa1xBuffer];
+        const isa1xBuffer = data.positions.filter((p) => classifyPosition(p, acc) === 'tech1x');
+        const isaSchdBuffer = data.positions.filter((p) => classifyPosition(p, acc) === 'dividend');
+        const keepBuffer = regime.id === 'ath10' || regime.id === 'ath20' || config.cooldown || nasdaq2xPct >= regime.target2xPct - 1;
+        // 하락장 확대(MDD) 시: 1순위 나스닥1배 → 2순위 TIGER 미국배당다우존스(SCHD) 순으로 2배 스위칭 (세금 0원)
+        const need2xKRW = Math.max(0, (totalKRW * regime.target2xPct) / 100 - bucketMap.get('nasdaq2x')!.krw);
+        const toSell: Position[] = [...isaCleanup];
+        if (!keepBuffer && need2xKRW >= 100_000) {
+          let rem = need2xKRW - isaCleanup.reduce((s, p) => s + p.valueKRW, 0) - data.cashKRW;
+          for (const p of [...isa1xBuffer, ...isaSchdBuffer]) {
+            if (rem <= 50_000) break;
+            toSell.push(p);
+            rem -= p.valueKRW;
+          }
+        }
+        const sellSet = new Set(toSell);
 
         let buyAmount = data.cashKRW;
         for (const p of toSell) {
+          const b = classifyPosition(p, acc);
           actions.push({
             kind: 'sell',
             code: p.code ?? p.key,
             name: p.name,
             amountKRW: p.valueKRW,
             quantity: p.quantity,
-            note: classifyPosition(p) === 'tech1x' ? '하락/재확대 구간 — ISA 1배 대기 자금 → 2배 스위칭 (세금 0원)' : 'ISA 내부 교체 (손익통산 · 즉시 과세 없음)',
+            note:
+              b === 'tech1x'
+                ? '하락/확대 구간 — ISA 1배 대기 자금 → 2배 스위칭 (1순위 · 세금 0원)'
+                : b === 'dividend'
+                  ? '하락/확대 구간 — ISA SCHD(배당다우존스) → 2배 스위칭 (2순위 · 세금 0원)'
+                  : 'ISA 내부 교체 (손익통산 · 즉시 과세 없음)',
           });
           buyAmount += p.valueKRW;
         }
-        if (keep1xBuffer && isa1xBuffer.length > 0) {
-          const bufKRW = isa1xBuffer.reduce((s, p) => s + p.valueKRW, 0);
+        for (const buf of [...isaSchdBuffer, ...isa1xBuffer]) {
+          if (sellSet.has(buf)) continue;
+          const isSchd = classifyPosition(buf, acc) === 'dividend';
           actions.push({
             kind: 'hold',
-            code: isa1xBuffer[0].code ?? '133690',
-            name: `${isa1xBuffer[0].name} (1배 대기 버퍼)`,
-            amountKRW: bufKRW,
-            note: config.cooldown ? '쿨다운 유지 중 — 새 고점 대비 MDD −10% 도달 시 2배 재투입' : '과열 축소 대기 자금 유지',
+            code: buf.code ?? (isSchd ? '458730' : '133690'),
+            name: `${buf.name} (${isSchd ? 'SCHD 완충' : '1배 대기 버퍼'})`,
+            amountKRW: buf.valueKRW,
+            note: config.cooldown ? '쿨다운 유지 중 — 새 고점 대비 MDD −10% 도달 시 2배 재투입' : isSchd ? 'SCHD 비중 보강 자산 유지 (하락장 0원 스위칭 실탄)' : '과열 축소 대기 자금 유지',
           });
         }
-        if (buyAmount >= 50_000 && (toSell.length > 0 || (data.cashKRW >= 100_000 && !keep1xBuffer))) {
+        if (buyAmount >= 50_000 && (toSell.length > 0 || (data.cashKRW >= 100_000 && !keepBuffer))) {
           actions.push({
             kind: 'buy',
             code: '418660',
@@ -617,17 +669,30 @@ export function evaluateStrategy(params: {
           });
           status = 'action-now';
           statusLabel = '즉시 교체 가능';
-        } else if (regime.id === 'ath10' || regime.id === 'ath20') {
-          const reduceKRW = Math.max(0, bucketMap.get('nasdaq2x')!.krw - (totalKRW * regime.target2xPct) / 100);
-          const isa2xKRW = data.positions.filter((p) => classifyPosition(p) === 'nasdaq2x').reduce((s, p) => s + p.valueKRW, 0);
-          if (reduceKRW >= 500_000 && isa2xKRW >= 500_000) {
+        } else if (over2xKRW >= 500_000 && isa2xTotalKRW >= 500_000) {
+          // 신고가 과열 축소: SCHD 부족분은 TIGER 미국배당다우존스(458730=SCHD) 우선, 나머지는 나스닥 1배(133690)
+          const isaReduce = Math.min(over2xKRW, isa2xTotalKRW);
+          const toSchd = Math.min(isaReduce, schdNeedForTargetKRW);
+          const to1x = isaReduce - toSchd;
+          if (toSchd >= 200_000) {
+            actions.push({
+              kind: 'rebalance',
+              code: '458730',
+              name: 'TIGER 미국배당다우존스 (SCHD)',
+              amountKRW: toSchd,
+              note: `${regime.label} 과열 축소 — SCHD 부족분 ISA 세금 0원 보강`,
+            });
+          }
+          if (to1x >= 200_000) {
             actions.push({
               kind: 'rebalance',
               code: '133690',
               name: 'TIGER 미국나스닥100 (1배 대기)',
-              amountKRW: Math.min(reduceKRW, isa2xKRW),
-              note: `${regime.label} 과열 축소 — ISA 내부에서 2배 → 1배 전환`,
+              amountKRW: to1x,
+              note: `${regime.label} 과열 축소 — SCHD 충족 후 남은 2배 축소분 1배 대기`,
             });
+          }
+          if (toSchd >= 200_000 || to1x >= 200_000) {
             status = 'action-now';
             statusLabel = '과열 축소 구간';
           }
@@ -720,10 +785,12 @@ export function evaluateStrategy(params: {
         });
       } else if (role === 'general') {
         ruleSummary = 'SCHD 무매도 유지 (전체 25~30%) + 나머지 QLD · 배당/비정기 자금으로 리밸런싱';
-        const schdPos = data.positions.filter((p) => classifyPosition(p) === 'dividend');
+        const schdPos = data.positions.filter((p) => classifyPosition(p, acc) === 'dividend');
         const schdKRW = schdPos.reduce((s, p) => s + p.valueKRW, 0);
-        const schdPctAll = pctOf(schdKRW);
-        const cleanupPos = data.positions.filter((p) => classifyPosition(p) === 'cleanup');
+        const totalSchdPctAll = pctOf(bucketMap.get('dividend')!.krw);
+        const cleanupPos = data.positions.filter((p) => classifyPosition(p, acc) === 'cleanup');
+        const qldPos = data.positions.filter((p) => classifyPosition(p, acc) === 'nasdaq2x');
+        const qldKRW = qldPos.reduce((s, p) => s + p.valueKRW, 0);
         const totalSellGain = cleanupPos.reduce((s, p) => s + (p.valueKRW - p.costKRW), 0);
         const usedThisYear = year <= config.taxFreeUsedYear;
         const deduction = usedThisYear ? 0 : config.annualTaxFreeGain;
@@ -761,16 +828,28 @@ export function evaluateStrategy(params: {
           });
           status = usedThisYear ? 'action-scheduled' : 'action-now';
           statusLabel = usedThisYear ? `${nextTaxYear}.01 이후 전환` : '전환 실행 가능';
+        } else if (generalOverflowReduceKRW >= 500_000 && qldKRW >= 500_000) {
+          // 케이스 ⑤: ISA 2배 전량 축소 후에도 전체 2배가 목표 초과인 초강세장 → 종합 QLD → SCHD 초과분 축소
+          const sellQld = Math.min(generalOverflowReduceKRW, qldKRW);
+          actions.push({
+            kind: 'rebalance',
+            code: 'SCHD',
+            name: 'QLD 일부 매도 → SCHD 전환',
+            amountKRW: sellQld,
+            note: `${regime.label} ISA 2배 한도 초과분 · 연 250만 공제 우선 활용 후 양도세 22% 감안 축소`,
+          });
+          status = 'action-now';
+          statusLabel = '초과분 축소';
         }
         if (schdKRW > 0) {
           actions.push({
             kind: 'hold',
             code: 'SCHD',
-            name: `슈왑 미국 배당주 ETF (전체 ${schdPctAll.toFixed(1)}%)`,
+            name: `슈왑 미국 배당주 ETF (배당 합산 ${totalSchdPctAll.toFixed(1)}%)`,
             amountKRW: schdKRW,
             note:
-              schdPctAll < 25
-                ? '목표 하한(25%) 미만 — 배당금 · 비정기 입금을 SCHD에 우선 투입'
+              totalSchdPctAll < 25
+                ? '목표 하한(25%) 미만 — 배당금 · 비정기 입금을 SCHD(또는 ISA 배당다우존스)에 우선 투입'
                 : '양도세 22% 방지 위해 무매도 유지 · 배당금/입금으로 자연 비중 조절',
           });
         }
@@ -873,13 +952,23 @@ export function evaluateStrategy(params: {
   } else if (regime.id === 'ath10' || regime.id === 'ath20') {
     const excessKRW = Math.max(0, current2xKRW - target2xKRW);
     const autoDone = nasdaq2xPct <= regime.target2xPct + 1.5;
+    const isaExcess = Math.min(excessKRW, isa2xTotalKRW);
+    const toSchd = Math.min(isaExcess, schdNeedForTargetKRW);
+    const to1x = Math.max(0, isaExcess - toSchd);
+    const routeHint = [
+      toSchd >= 200_000 ? `ISA 배당다우존스(SCHD) +${fmtMan(toSchd)}` : '',
+      to1x >= 200_000 ? `ISA 나스닥1배 +${fmtMan(to1x)}` : '',
+      generalOverflowReduceKRW >= 500_000 ? `종합 QLD→SCHD +${fmtMan(generalOverflowReduceKRW)}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
     pushItem({
       id: `ath:${Math.round(regime.breakoutBase)}:${regime.id}`,
       urgency: 'now',
       category: 'mdd',
       badge: regime.label,
       title: `${regime.label} — 나스닥 2배 비중 ${regime.target2xPct}%로 축소`,
-      detail: `${regime.actionText} · 체크 시 신고가 기준선 동기화 및 쿨다운 ON`,
+      detail: `${routeHint || regime.actionText} · 체크 시 신고가 기준선 동기화 및 쿨다운 ON`,
       amountKRW: excessKRW >= 100_000 ? excessKRW : undefined,
       autoDone,
       syncBreakoutOnCheck: true,
@@ -1002,8 +1091,10 @@ export function evaluateStrategy(params: {
       title: `나스닥 2배 비중 ${nasdaq2xPct.toFixed(1)}% (목표 ${regime.target2xPct}% 대비 ${gap2xPct > 0 ? '+' : ''}${gap2xPct.toFixed(1)}%p)`,
       detail:
         gap2xPct > 0
-          ? `배당금·신규입금은 SCHD로, 또는 ISA 내부에서 나스닥 2배 일부를 1배로 축소 검토 (${fmtMan(diffKRW)})`
-          : `정기입금(ISA 2,000만) 및 배당금을 나스닥 2배에 우선 투입 (${fmtMan(diffKRW)})`,
+          ? schdPct < effTargets.dividend
+            ? `ISA 나스닥 2배 → TIGER 미국배당다우존스(SCHD) 전환(세금 0원) 또는 종합 배당금 SCHD 투입 (${fmtMan(diffKRW)})`
+            : `ISA 나스닥 2배 → 나스닥 1배(133690) 축소(세금 0원) 또는 배당·신규입금 SCHD 투입 (${fmtMan(diffKRW)})`
+          : `정기입금(ISA 2,000만) 및 ISA 대기 자금을 나스닥 2배에 우선 투입 (${fmtMan(diffKRW)})`,
       amountKRW: diffKRW,
       autoDone: false,
     });

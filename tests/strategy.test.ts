@@ -46,7 +46,9 @@ describe('전략 설정 및 종목 분류', () => {
     expect(classifyPosition({ code: 'TSLA', name: '테슬라' })).toBe('cleanup');
     expect(classifyPosition({ code: '441640', name: 'KODEX 미국배당커버드콜액티브' })).toBe('cleanup');
     expect(classifyPosition({ code: '360750', name: 'TIGER 미국S&P500' })).toBe('cleanup');
-    expect(classifyPosition({ code: '458730', name: 'TIGER 미국배당다우존스' })).toBe('cleanup');
+    // TIGER 미국배당다우존스(458730): 연금계좌는 TOP10 교체 대상(cleanup), ISA에서는 SCHD(dividend)로 판단
+    expect(classifyPosition({ code: '458730', name: 'TIGER 미국배당다우존스', accountId: '연금1' })).toBe('cleanup');
+    expect(classifyPosition({ code: '458730', name: 'TIGER 미국배당다우존스', accountId: 'ISA' })).toBe('dividend');
     expect(classifyPosition({ code: 'TLT', name: '아이셰어즈 20+년 미국 국채 ETF' })).toBe('cleanup');
   });
   it('예전 NDX 기본값(25000/28000)은 나스닥 종합 사상 최고치(27,722.75)로 자동 전환된다', () => {
@@ -218,5 +220,49 @@ describe('계좌별 실행 액션 및 정기입금 평가 (evaluateStrategy)', (
     expect(strategyFromText(strategyToText(bullCfg))).toEqual(bullCfg);
     const wm = syncHighWatermark(bullCfg, { price: 1_150_000.554, date: '2041-06-24' });
     expect(evaluateRegime(wm.config, 1_150_000.554).deltaPct).toBeLessThanOrEqual(0);
+  });
+
+  it('ISA에서 TIGER 미국배당다우존스(458730)를 SCHD로 판단해 과열 축소 시 우선 배정하고 쿨다운 중 유지한다', () => {
+    const cfg = { ...defaultStrategyConfig(), ndxAth: 27_722.75, breakoutBase: 27_722.75 };
+    // 신고가 +10% 돌파(30,600): 2배 55% → 목표 40%(-15%p 축소 필요), SCHD 현재 22% → 목표 30%(+8%p 부족)
+    const evAth = evaluateStrategy({
+      positions: [
+        pos('ISA', '418660', 'TIGER 미국나스닥100레버리지(합성)', 110_000_000),
+        pos('종합', 'QLD', '프로셰어즈 QQQ 2배 ETF', 110_000_000),
+        pos('종합', 'SCHD', '슈왑 미국 배당주 ETF', 88_000_000),
+        pos('연금1', '381170', 'TIGER 미국테크TOP10 INDXX', 82_000_000),
+        pos('IRP', '442570', 'RISE TDF2050액티브 적격', 10_000_000),
+      ],
+      cashByAccount: {},
+      accountNames: { ISA: 'ISA', 종합: '종합', 연금1: '연금1', IRP: 'IRP' },
+      asOf: '2028-06-15',
+      config: cfg,
+      liveNdxPrice: 30_600,
+    });
+    expect(evAth.regime.id).toBe('ath10');
+    const isa = evAth.accountPlans.find((a) => a.account === 'ISA')!;
+    // ISA 축소 6,000만 중 SCHD 부족분(3,200만)은 458730(TIGER 미국배당다우존스), 나머지(2,800만)는 133690(나스닥1배)
+    expect(isa.actions.find((a) => a.code === '458730')).toMatchObject({ kind: 'rebalance', amountKRW: 32_000_000 });
+    expect(isa.actions.find((a) => a.code === '133690')).toMatchObject({ kind: 'rebalance', amountKRW: 28_000_000 });
+
+    // 실행 후 쿨다운 ON: ISA 내 458730은 배당주(SCHD) 합산에 포함되고 매도 모순이 없어야 한다
+    const evAfter = evaluateStrategy({
+      positions: [
+        pos('ISA', '418660', 'TIGER 미국나스닥100레버리지(합성)', 50_000_000),
+        pos('ISA', '458730', 'TIGER 미국배당다우존스', 32_000_000),
+        pos('ISA', '133690', 'TIGER 미국나스닥100', 28_000_000),
+        pos('종합', 'QLD', '프로셰어즈 QQQ 2배 ETF', 110_000_000),
+        pos('종합', 'SCHD', '슈왑 미국 배당주 ETF', 88_000_000),
+        pos('연금1', '381170', 'TIGER 미국테크TOP10 INDXX', 82_000_000),
+        pos('IRP', '442570', 'RISE TDF2050액티브 적격', 10_000_000),
+      ],
+      cashByAccount: {},
+      accountNames: { ISA: 'ISA', 종합: '종합', 연금1: '연금1', IRP: 'IRP' },
+      asOf: '2028-06-16',
+      config: { ...cfg, ndxAth: 30_600, breakoutBase: 30_600, cooldown: true },
+      liveNdxPrice: 30_500,
+    });
+    expect(evAfter.buckets.find((b) => b.id === 'dividend')?.currentKRW).toBe(120_000_000); // 종합 SCHD 8,800만 + ISA 458730 3,200만
+    expect(evAfter.checklist.find((c) => c.id === 'account-isa-switch')).toMatchObject({ autoDone: true, done: true });
   });
 });
