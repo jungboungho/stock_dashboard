@@ -181,21 +181,23 @@
           </section>
         </div>
 
-        <!-- ── 탭 4: 분석 (서브탭: 그룹별 비중 · 자산 추이 · 전략 · 배당 · 입금) ── -->
+        <!-- ── 탭 4: 분석 (서브탭: 전략 · 그룹별 비중 · 자산 추이 · 배당 · 입금) ── -->
         <div class="tab-view" data-panel="analytics">
           <div class="subtab-bar">
             <div class="seg scroll-chips" id="analytics-seg" role="tablist" aria-label="분석 항목">
-              <button type="button" role="tab" data-sub="alloc" aria-selected="true" aria-pressed="true">그룹별 비중</button>
+              <button type="button" role="tab" data-sub="strategy" aria-selected="true" aria-pressed="true">전략</button>
+              <button type="button" role="tab" data-sub="alloc" aria-selected="false" aria-pressed="false">그룹별 비중</button>
               <button type="button" role="tab" data-sub="trend" aria-selected="false" aria-pressed="false">자산 추이</button>
-              <button type="button" role="tab" data-sub="strategy" aria-selected="false" aria-pressed="false">전략</button>
               <button type="button" role="tab" data-sub="div" aria-selected="false" aria-pressed="false">배당</button>
               <button type="button" role="tab" data-sub="deposit" aria-selected="false" aria-pressed="false">계좌별 입금</button>
             </div>
             <div class="seg small scroll-chips mobile-period" id="analytics-preset" role="group" aria-label="분석 기간" hidden></div>
           </div>
 
+          <section class="card analytics-pane active" data-pane="strategy" aria-labelledby="strategy-title" id="sec-strategy"></section>
+
           <div class="grid-2 single" id="grid-2">
-            <section class="card analytics-pane active" data-pane="alloc" aria-labelledby="alloc-title" id="sec-alloc">
+            <section class="card analytics-pane" data-pane="alloc" aria-labelledby="alloc-title" id="sec-alloc">
               <div class="card-head">
                 <div>
                   <h2 id="alloc-title">그룹별 비중</h2>
@@ -282,8 +284,6 @@
               <div class="chart-box mid"><canvas id="compare-chart" aria-label="기간 비교 수익률"></canvas></div>
             </div>
           </section>
-
-          <section class="card analytics-pane" data-pane="strategy" aria-labelledby="strategy-title" id="sec-strategy"></section>
 
           <section class="card analytics-pane" data-pane="deposit" aria-labelledby="dep-title" id="deposit-card" hidden>
             <div class="card-head">
