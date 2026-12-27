@@ -37,6 +37,17 @@ import {
   type MemberRow,
 } from './domain/groups';
 import { yearlyReturns } from './domain/yearly';
+import {
+  evaluateStrategy,
+  loadStrategyConfig,
+  saveStrategyConfig,
+  STRATEGY_SETTING,
+  STRATEGY_SETTING_NOTE,
+  strategyFromText,
+  strategyToText,
+  type StrategyConfig,
+} from './domain/strategy';
+import { renderStrategyPane } from './ui/strategy';
 import type { Currency, DailySnapshot } from './types';
 import { arrow, escapeHtml, number, pct, pctSigned, shortDate, tone, won, wonShort, wonSigned } from './format';
 import {
@@ -141,6 +152,11 @@ let yearPreset: YearPreset = '3y';
 let selectedYears = new Set<number>();
 /** 강조할 연도 (null 이면 진행 중/가장 최근 연도) */
 let focusYear: number | null = null;
+/** 분석 → 전략 설정 및 실시간 나스닥100(IDX:NDX) 조회 캐시 */
+let strategyCfg: StrategyConfig = loadStrategyConfig();
+let liveNdxPrice: number | null = null;
+let fetchingNdx = false;
+let ndxFetchedAt = 0;
 let dimColorOrder: Record<string, string[]> = {};
 const charts: { trend?: TrendCharts; compare?: AnyChart; donut?: AnyChart; div?: AnyChart; ytd?: AnyChart; dep?: AnyChart } = {};
 
@@ -236,13 +252,20 @@ function importExcel(bytes: Uint8Array, fileName: string, handle: FileHandle | n
       syncNote = ` '설정' 시트의 중계 서버 주소를 쓸 수 없습니다 (${e instanceof Error ? e.message : String(e)}).`;
     }
   }
-  // '설정' 시트의 보유종목 컬럼 → 이 브라우저의 컬럼 설정
+  // '설정' 시트의 보유종목 컬럼 · 전략 설정 → 이 브라우저 설정으로 동기화
   const colsText = settingValue(wb, COLUMNS_SETTING);
   const cols = colsText ? prefsFromText(colsText) : null;
   if (cols && !samePrefs(cols, holdCols)) {
     holdCols = cols;
     savePrefs(cols);
     syncNote += ' 보유 종목 컬럼 설정도 엑셀에서 가져왔습니다.';
+  }
+  const stratText = settingValue(wb, STRATEGY_SETTING);
+  const strat = stratText ? strategyFromText(stratText) : null;
+  if (strat) {
+    strategyCfg = strat;
+    saveStrategyConfig(strat);
+    syncNote += ' 전략 설정도 엑셀에서 가져왔습니다.';
   }
   excelBook = book;
   excelBytes = bytes;
@@ -381,7 +404,7 @@ function pressed(container: HTMLElement, id: string | null, attr = 'id') {
 // ─── 5탭 앱 네비게이션 · 분석 서브탭 ──────────────────────────
 
 type AppTab = 'home' | 'holdings' | 'watchlist' | 'analytics' | 'more';
-type AnalyticsSub = 'alloc' | 'trend' | 'div' | 'deposit';
+type AnalyticsSub = 'alloc' | 'trend' | 'strategy' | 'div' | 'deposit';
 
 const TAB_TITLES: Record<AppTab, string> = {
   home: '홈',
@@ -437,6 +460,10 @@ function setTab(tab: AppTab) {
   const filtersNav = $('account-seg').closest<HTMLElement>('.filters');
   if (filtersNav) filtersNav.hidden = tab === 'watchlist' || tab === 'more';
   window.scrollTo({ top: 0 });
+  if (tab === 'analytics' && activeAnalytics === 'strategy') {
+    renderStrategySection();
+    if (Date.now() - ndxFetchedAt > 60_000) void fetchStrategyNdx();
+  }
   resizeActiveCharts();
   onTabActivated(tab);
 }
@@ -452,6 +479,10 @@ function setAnalyticsSub(sub: AnalyticsSub) {
     p.classList.toggle('active', p.dataset.pane === sub);
   }
   $('analytics-preset').hidden = !(sub === 'div' || sub === 'deposit');
+  if (sub === 'strategy') {
+    renderStrategySection();
+    if (activeTab === 'analytics' && Date.now() - ndxFetchedAt > 60_000) void fetchStrategyNdx();
+  }
   resizeActiveCharts();
 }
 
@@ -858,6 +889,7 @@ function renderAll() {
   renderYearly();
   renderDeposits();
   renderAllocation();
+  renderStrategySection();
   renderDividendSection();
   renderHoldings();
   renderWatchlist();
@@ -2157,8 +2189,11 @@ async function exportExcel() {
     const fromMonth = book.dailyLog[0]?.date.slice(0, 7);
     const links = target && fromMonth ? summaryLinkCells(book, target, monthly, fromMonth) : [];
     // '설정' 시트: 동기화로 확인한 NH 계좌 중 아직 없는 줄만 덧붙임 (새 계좌는 B열 비움)
-    // 보유 종목 컬럼 설정도 '설정' 시트에 (다른 기기에서 ① 엑셀 불러오기로 맞춤)
-    const settingsSheet = settingsWithNhAccounts(wb, book.nhAccounts ?? [], [{ label: COLUMNS_SETTING, value: prefsToText(holdCols), note: COLUMNS_SETTING_NOTE }]);
+    // 보유 종목 컬럼 · 전략 설정도 '설정' 시트에 (다른 기기에서 ① 엑셀 불러오기로 맞춤)
+    const settingsSheet = settingsWithNhAccounts(wb, book.nhAccounts ?? [], [
+      { label: COLUMNS_SETTING, value: prefsToText(holdCols), note: COLUMNS_SETTING_NOTE },
+      { label: STRATEGY_SETTING, value: strategyToText(strategyCfg), note: STRATEGY_SETTING_NOTE },
+    ]);
     if (settingsSheet) sheets.push(settingsSheet);
     const out = upsertSheets(bytes, sheets, target && links.length ? { sheet: target.sheet, updates: links } : undefined);
     parseStockBook(readWorkbook(out), book.fileName); // 다시 읽히는지 확인
@@ -2450,6 +2485,63 @@ function dialogCash(account: string | null) {
       next = setCash(next, a, 'USD', parseNumber(v.usd) ?? 0);
       holdAccount = a;
       holdingsChanged({ ...next, asOf: next.asOf ?? new Date().toISOString() });
+    },
+  });
+}
+
+/** 전략 탭: 나스닥100(IDX:NDX) 실시간 지수 조회 (관심종목 값 우선, 중계 서버 연결 시 자동 최신화) */
+function currentNdxPrice(): number | null {
+  if (liveNdxPrice && liveNdxPrice > 0) return liveNdxPrice;
+  const wl = excelBook?.watchlist ?? DUMMY_WATCHLIST;
+  const hit = wl.items.find((i) => i.code === 'IDX:NDX' && i.price && i.price > 0);
+  if (hit?.price) return hit.price;
+  return null;
+}
+
+async function fetchStrategyNdx() {
+  if (fetchingNdx || !excelBook) return;
+  const settings = loadSyncSettings();
+  if (!settings?.token) return;
+  fetchingNdx = true;
+  renderStrategySection();
+  try {
+    const res = await fetchQuotes(settings, [{ code: 'IDX:NDX', currency: 'USD' }], false);
+    const p = res.prices['IDX:NDX'];
+    if (p && p > 0) {
+      liveNdxPrice = p;
+      ndxFetchedAt = Date.now();
+    }
+  } catch {
+    /* 오프라인/에러 시 기존 값 유지 */
+  } finally {
+    fetchingNdx = false;
+    renderStrategySection();
+  }
+}
+
+function renderStrategySection() {
+  const el = document.getElementById('sec-strategy');
+  if (!el) return;
+  const ids = allIds();
+  const accountNames = Object.fromEntries(model.accounts.map((a) => [a.id, a.name]));
+  const ev = evaluateStrategy({
+    positions: model.positions(ids),
+    cashByAccount: model.cash(ids),
+    accountNames,
+    deposits: model.deposits,
+    asOf: model.asOf,
+    config: strategyCfg,
+    liveNdxPrice: currentNdxPrice(),
+  });
+  const canFetchNdx = Boolean(excelBook && loadSyncSettings()?.token);
+  renderStrategyPane(el, ev, strategyCfg, {
+    canFetchNdx,
+    fetchingNdx,
+    onFetchNdx: fetchStrategyNdx,
+    onConfigChange: (next) => {
+      strategyCfg = next;
+      saveStrategyConfig(next);
+      renderStrategySection();
     },
   });
 }

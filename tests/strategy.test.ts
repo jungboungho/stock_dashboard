@@ -1,0 +1,135 @@
+import { describe, expect, it } from 'vitest';
+import {
+  classifyPosition,
+  defaultStrategyConfig,
+  evaluateRegime,
+  evaluateStrategy,
+  normalizeStrategyConfig,
+  strategyFromText,
+  strategyToText,
+} from '../src/domain/strategy';
+import type { Position } from '../src/data/model';
+
+const pos = (accountId: string, code: string, name: string, valueKRW: number, costKRW = valueKRW): Position => ({
+  key: code,
+  code,
+  name,
+  accountId,
+  currency: /^[A-Z]+$/.test(code) ? 'USD' : 'KRW',
+  quantity: 10,
+  avgPrice: 100,
+  price: 100,
+  costKRW,
+  valueKRW,
+  attrs: {},
+});
+
+describe('전략 설정 및 종목 분류', () => {
+  it('기본 설정 직렬화/역직렬화가 왕복 일치한다', () => {
+    const cfg = defaultStrategyConfig();
+    cfg.ndxAth = 26_123;
+    cfg.bands.mdd10 = 52;
+    cfg.cooldown = true;
+    const restored = strategyFromText(strategyToText(cfg));
+    expect(restored).toEqual(cfg);
+    expect(normalizeStrategyConfig(null)).toEqual(defaultStrategyConfig());
+  });
+
+  it('실제 보유 종목 코드를 전략 자산군으로 정확히 분류한다', () => {
+    expect(classifyPosition({ code: '418660', name: 'TIGER 미국나스닥100레버리지(합성)' })).toBe('nasdaq2x');
+    expect(classifyPosition({ code: 'QLD', name: '프로셰어즈 QQQ 2배 ETF' })).toBe('nasdaq2x');
+    expect(classifyPosition({ code: 'SCHD', name: '슈왑 미국 배당주 ETF' })).toBe('dividend');
+    expect(classifyPosition({ code: '381170', name: 'TIGER 미국테크TOP10 INDXX' })).toBe('tech1x');
+    expect(classifyPosition({ code: '379810', name: 'KODEX 미국나스닥100' })).toBe('tech1x');
+    expect(classifyPosition({ code: '442570', name: 'RISE TDF2050액티브 적격' })).toBe('safety');
+    expect(classifyPosition({ code: 'TSLA', name: '테슬라' })).toBe('cleanup');
+    expect(classifyPosition({ code: '441640', name: 'KODEX 미국배당커버드콜액티브' })).toBe('cleanup');
+    expect(classifyPosition({ code: '360750', name: 'TIGER 미국S&P500' })).toBe('cleanup');
+    expect(classifyPosition({ code: '458730', name: 'TIGER 미국배당다우존스' })).toBe('cleanup');
+    expect(classifyPosition({ code: 'TLT', name: '아이셰어즈 20+년 미국 국채 ETF' })).toBe('cleanup');
+  });
+});
+
+describe('나스닥100 MDD · 신고가 동적 밴드 판정', () => {
+  const cfg = defaultStrategyConfig();
+  cfg.ndxAth = 20_000;
+
+  it('전고점 대비 -5%는 노이즈로 평시(45%)를 유지한다', () => {
+    const r = evaluateRegime(cfg, 19_000);
+    expect(r.id).toBe('base');
+    expect(r.target2xPct).toBe(45);
+    expect(r.nextDown?.label).toBe('MDD -10%');
+    expect(r.nextUp?.label).toBe('신고가 +10%');
+  });
+
+  it('MDD -10% / -20% / -30% 단계별로 2배 목표 비중이 50/55/60%로 확대된다', () => {
+    expect(evaluateRegime(cfg, 18_000)).toMatchObject({ id: 'mdd10', target2xPct: 50 });
+    expect(evaluateRegime(cfg, 16_000)).toMatchObject({ id: 'mdd20', target2xPct: 55 });
+    expect(evaluateRegime(cfg, 13_500)).toMatchObject({ id: 'mdd30', target2xPct: 60 });
+  });
+
+  it('신고가 +10% / +20% 돌파 시 2배 목표 비중이 40/35%로 축소된다', () => {
+    expect(evaluateRegime(cfg, 22_100)).toMatchObject({ id: 'ath10', target2xPct: 40 });
+    expect(evaluateRegime(cfg, 24_200)).toMatchObject({ id: 'ath20', target2xPct: 35 });
+  });
+});
+
+describe('계좌별 실행 액션 및 정기입금 평가 (evaluateStrategy)', () => {
+  it('현재 5개 계좌 상태에서 ISA·연금1 즉시 교체와 종합 2027.01 전환을 정확히 계산한다', () => {
+    const positions: Position[] = [
+      pos('ISA', '418660', 'TIGER 미국나스닥100레버리지(합성)', 35_492_600),
+      pos('ISA', '441640', 'KODEX 미국배당커버드콜액티브', 22_145_440),
+      pos('ISA', '360750', 'TIGER 미국S&P500', 11_343_500),
+      pos('연금1', '458730', 'TIGER 미국배당다우존스', 23_741_940),
+      pos('연금1', '441640', 'KODEX 미국배당커버드콜액티브', 17_959_135),
+      pos('연금1', '360750', 'TIGER 미국S&P500', 18_473_000),
+      pos('연금1', '381170', 'TIGER 미국테크TOP10 INDXX', 13_943_160),
+      pos('IRP', '381170', 'TIGER 미국테크TOP10 INDXX', 21_704_760),
+      pos('IRP', '442570', 'RISE TDF2050액티브 적격', 10_058_750),
+      pos('연금2', '379810', 'KODEX 미국나스닥100', 3_376_365),
+      pos('종합', 'SCHD', '슈왑 미국 배당주 ETF', 127_651_064, 109_471_535),
+      pos('종합', 'TSLA', '테슬라', 57_546_937, 22_876_724),
+      pos('종합', 'QLD', '프로셰어즈 QQQ 2배 ETF', 17_489_157, 15_963_257),
+      pos('종합', 'TLT', '아이셰어즈 20+년 미국 국채 ETF', 9_575_503, 9_610_255),
+    ];
+    const deposits = {
+      accounts: ['종합', 'ISA', '연금1', 'IRP'],
+      rows: [
+        { date: '2024-03-01', amounts: [0, 20_000_000, 0, 0] },
+        { date: '2025-01-10', amounts: [0, 20_000_000, 0, 3_000_000] },
+        { date: '2026-01-15', amounts: [0, 20_000_000, 6_240_000, 3_000_000] },
+      ],
+    };
+
+    const ev = evaluateStrategy({
+      positions,
+      cashByAccount: { ISA: 15_854, 연금1: 5_203, 종합: 78_249 },
+      accountNames: { ISA: 'ISA', 연금1: '연금1', IRP: 'IRP', 연금2: '연금2', 종합: '종합' },
+      deposits,
+      asOf: '2026-12-27',
+      config: defaultStrategyConfig(),
+      liveNdxPrice: 25_000,
+    });
+
+    const isa = ev.accountPlans.find((a) => a.account === 'ISA')!;
+    expect(isa.status).toBe('action-now');
+    expect(isa.actions.filter((x) => x.kind === 'sell')).toHaveLength(2);
+    expect(isa.actions.find((x) => x.kind === 'buy')?.code).toBe('418660');
+
+    const pen1 = ev.accountPlans.find((a) => a.account === '연금1')!;
+    expect(pen1.status).toBe('action-now');
+    expect(pen1.actions.filter((x) => x.kind === 'sell')).toHaveLength(3);
+    expect(pen1.actions.find((x) => x.kind === 'buy')?.code).toBe('381170');
+
+    const irp = ev.accountPlans.find((a) => a.account === 'IRP')!;
+    expect(irp.status).toBe('aligned');
+
+    const gen = ev.accountPlans.find((a) => a.account === '종합')!;
+    expect(gen.status).toBe('action-scheduled');
+    expect(gen.estimatedTaxKRW).toBeGreaterThan(7_000_000); // 2026년 250만 공제 소진 반영
+
+    const isaDep = ev.deposits.find((d) => d.id === 'isa')!;
+    expect(isaDep.yearDepositedKRW).toBe(20_000_000);
+    expect(isaDep.cumulativeKRW).toBe(60_000_000);
+  });
+});
