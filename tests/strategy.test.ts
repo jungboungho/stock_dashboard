@@ -178,4 +178,45 @@ describe('계좌별 실행 액션 및 정기입금 평가 (evaluateStrategy)', (
     expect(ev2027.checklist.find((c) => c.id === 'deposit:isa:2027')).toMatchObject({ urgency: 'now', done: false });
     expect(ev2027.checklist.find((c) => c.id.startsWith('mdd:') && c.id.endsWith(':mdd10'))).toMatchObject({ urgency: 'now', done: false });
   });
+
+  it('15년 백테스트 회귀 검증: 쿨다운 중 ISA 1배 버퍼 유지 · MDD-20/30 중 SCHD 하한 충돌 없음 · ISA 다회차 리셋 · 100만+ 지수 직렬화', () => {
+    // 1) 과열 축소 후 쿨다운 중 ISA 1배(133690) 보유 시 매도/재매수 모순이 없어야 한다
+    const coolCfg = { ...defaultStrategyConfig(), ndxAth: 31_000, breakoutBase: 31_000, cooldown: true };
+    const evCool = evaluateStrategy({
+      positions: [
+        pos('ISA', '418660', 'TIGER 미국나스닥100레버리지(합성)', 50_000_000),
+        pos('ISA', '133690', 'TIGER 미국나스닥100', 20_000_000),
+        pos('종합', 'SCHD', '슈왑 미국 배당주 ETF', 100_000_000),
+        pos('종합', 'QLD', '프로셰어즈 QQQ 2배 ETF', 100_000_000),
+      ],
+      cashByAccount: {},
+      accountNames: { ISA: 'ISA', 종합: '종합' },
+      asOf: '2028-05-01',
+      config: coolCfg,
+      liveNdxPrice: 30_000,
+    });
+    expect(evCool.checklist.find((c) => c.id === 'account-isa-switch')).toMatchObject({ autoDone: true, done: true });
+
+    // 2) MDD -20% 구간에서 SCHD가 20%일 때 SCHD 25% 하한 경고가 동시에 뜨지 않아야 한다
+    const evMdd20 = evaluateStrategy({
+      positions: [
+        pos('종합', 'SCHD', '슈왑 미국 배당주 ETF', 60_000_000),
+        pos('종합', 'QLD', '프로셰어즈 QQQ 2배 ETF', 150_000_000),
+        pos('연금1', '381170', 'TIGER 미국테크TOP10 INDXX', 90_000_000),
+      ],
+      cashByAccount: {},
+      accountNames: { 종합: '종합', 연금1: '연금1' },
+      asOf: '2029-02-15',
+      config: defaultStrategyConfig(),
+      liveNdxPrice: 21_500, // 27,722.75 대비 -22.45%
+    });
+    expect(evMdd20.regime.id).toBe('mdd20');
+    expect(evMdd20.checklist.find((c) => c.id.startsWith('ratio-schd-floor:'))).toBeUndefined();
+
+    // 3) 100만 포인트 초과 초장기 지수(15년 강세장)도 직렬화 왕복이 보존되고, deltaPct는 항상 <= 0
+    const bullCfg = normalizeStrategyConfig({ ...defaultStrategyConfig(), ndxAth: 1_150_000.55, breakoutBase: 1_150_000.55, isaStartYear: 2033 });
+    expect(strategyFromText(strategyToText(bullCfg))).toEqual(bullCfg);
+    const wm = syncHighWatermark(bullCfg, { price: 1_150_000.554, date: '2041-06-24' });
+    expect(evaluateRegime(wm.config, 1_150_000.554).deltaPct).toBeLessThanOrEqual(0);
+  });
 });

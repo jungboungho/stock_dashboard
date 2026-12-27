@@ -115,10 +115,10 @@ export function normalizeStrategyConfig(raw: unknown): StrategyConfig {
   const ad = (r.annualDeposits ?? {}) as Record<string, unknown>;
   const base2x = numOr(b.base, numOr(t.nasdaq2x, d.bands.base, 0, 100), 0, 100);
   // 예전 IDX:NDX 기준 기본값(25000 / 28000)으로 저장돼 있던 설정은 IDX:COMP 사상 최고치(27,722.75)로 자동 전환
-  const rawAth = numOr(r.ndxAth, d.ndxAth, 100, 1_000_000);
+  const rawAth = numOr(r.ndxAth, d.ndxAth, 100, 1e9);
   const migratedAth = r.benchmark !== 'IDX:COMP' && (rawAth === 25_000 || rawAth === 28_000) ? d.ndxAth : rawAth;
   const athDate = typeof r.athDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.athDate) ? r.athDate : migratedAth === d.ndxAth ? d.athDate : null;
-  const rawBreakout = numOr(r.breakoutBase, migratedAth, 100, 1_000_000);
+  const rawBreakout = numOr(r.breakoutBase, migratedAth, 100, 1e9);
   const breakoutBase = Math.min(rawBreakout, migratedAth);
   return {
     targets: {
@@ -139,17 +139,17 @@ export function normalizeStrategyConfig(raw: unknown): StrategyConfig {
     ndxAth: migratedAth,
     athDate,
     breakoutBase,
-    ndxCurrent: r.ndxCurrent == null || r.ndxCurrent === '' ? null : numOr(r.ndxCurrent, 0, 1, 1_000_000) || null,
+    ndxCurrent: r.ndxCurrent == null || r.ndxCurrent === '' ? null : numOr(r.ndxCurrent, 0, 1, 1e9) || null,
     cooldown: Boolean(r.cooldown),
     annualDeposits: {
-      isa: numOr(ad.isa, d.annualDeposits.isa, 0, 1_000_000_000),
-      pension1: numOr(ad.pension1, d.annualDeposits.pension1, 0, 1_000_000_000),
-      irp: numOr(ad.irp, d.annualDeposits.irp, 0, 1_000_000_000),
+      isa: numOr(ad.isa, d.annualDeposits.isa, 0, 1e10),
+      pension1: numOr(ad.pension1, d.annualDeposits.pension1, 0, 1e10),
+      irp: numOr(ad.irp, d.annualDeposits.irp, 0, 1e10),
     },
-    isaStartYear: Math.round(numOr(r.isaStartYear, d.isaStartYear, 2016, 2040)),
-    isaCumulativeCap: numOr(r.isaCumulativeCap, d.isaCumulativeCap, 1_000_000, 1_000_000_000),
-    annualTaxFreeGain: numOr(r.annualTaxFreeGain, d.annualTaxFreeGain, 0, 100_000_000),
-    taxFreeUsedYear: Math.round(numOr(r.taxFreeUsedYear, d.taxFreeUsedYear, 2020, 2040)),
+    isaStartYear: Math.round(numOr(r.isaStartYear, d.isaStartYear, 2016, 2100)),
+    isaCumulativeCap: numOr(r.isaCumulativeCap, d.isaCumulativeCap, 1_000_000, 1e10),
+    annualTaxFreeGain: numOr(r.annualTaxFreeGain, d.annualTaxFreeGain, 0, 1e9),
+    taxFreeUsedYear: Math.round(numOr(r.taxFreeUsedYear, d.taxFreeUsedYear, 2020, 2100)),
     doneMilestones: Array.isArray(r.doneMilestones) ? r.doneMilestones.filter((x): x is string => typeof x === 'string') : [],
   };
 }
@@ -256,8 +256,9 @@ export function syncHighWatermark(
   if (observed.price && observed.price > 0) candidates.push({ val: observed.price, date: observed.date ?? new Date().toISOString().slice(0, 10) });
 
   for (const c of candidates) {
-    if (c.val > nextAth + 1e-6) {
-      nextAth = Math.round(c.val * 100) / 100;
+    const rounded = Math.ceil(c.val * 100) / 100;
+    if (rounded > nextAth + 1e-6) {
+      nextAth = rounded;
       nextAthDate = c.date ?? nextAthDate;
       athUpdated = true;
     } else if (Math.abs(c.val - nextAth) < 0.05 && !nextAthDate && c.date) {
@@ -286,10 +287,10 @@ export function syncHighWatermark(
 
 export function evaluateRegime(cfg: StrategyConfig, liveNdxPrice?: number | null): RegimeEvaluation {
   const ndxCurrent = liveNdxPrice && liveNdxPrice > 0 ? liveNdxPrice : cfg.ndxCurrent;
-  // 현재가가 기록된 최고점을 넘었으면 평가 시점에도 즉시 최신 고점으로 반영
-  const ath = ndxCurrent && ndxCurrent > cfg.ndxAth ? Math.round(ndxCurrent * 100) / 100 : cfg.ndxAth;
+  // 현재가가 기록된 최고점을 넘었으면 평가 시점에도 즉시 최신 고점으로 반영 (올림 반올림으로 양수 MDD 오차 방지)
+  const ath = ndxCurrent && ndxCurrent > cfg.ndxAth ? Math.ceil(ndxCurrent * 100) / 100 : cfg.ndxAth;
   const breakoutBase = Math.min(cfg.breakoutBase || ath, ath);
-  const deltaPct = ndxCurrent && ath > 0 ? Math.round((ndxCurrent / ath - 1) * 1e8) / 1e6 : null;
+  const deltaPct = ndxCurrent && ath > 0 ? Math.min(0, Math.round((ndxCurrent / ath - 1) * 1e8) / 1e6) : null;
   const breakoutPct = ndxCurrent && breakoutBase > 0 ? Math.round((ndxCurrent / breakoutBase - 1) * 1e8) / 1e6 : null;
 
   let id: RegimeId = 'base';
@@ -411,6 +412,8 @@ export interface ChecklistItem {
   done: boolean;
   /** 신고가 +10%/+20% 축소 체크 시 기준선 동기화 + 쿨다운 ON 연동 */
   syncBreakoutOnCheck?: boolean;
+  /** ISA 3년 만기 리셋 체크 시 isaStartYear 를 올해로 갱신해 다음 3년/1억 사이클 시작 */
+  resetIsaCycleOnCheck?: boolean;
 }
 
 export interface DepositTrack {
@@ -506,12 +509,16 @@ export function evaluateStrategy(params: {
   const totalKRW = [...bucketMap.values()].reduce((s, b) => s + b.krw, 0);
   const pctOf = (krw: number) => (totalKRW > 0 ? (krw / totalKRW) * 100 : 0);
 
-  // 현재 구간(MDD/신고가)을 반영한 실효 목표 비중
+  // 현재 구간(MDD/신고가)을 반영한 실효 목표 비중 (합계 항상 100% 유지)
   const delta2x = regime.target2xPct - config.targets.nasdaq2x;
+  const rawDiv = config.targets.dividend - delta2x;
+  const effDiv = Math.max(0, Math.round(rawDiv * 10) / 10);
+  const divOverflow = rawDiv < 0 ? -rawDiv : 0;
+  const effTech1x = Math.max(0, Math.round((config.targets.tech1x - divOverflow) * 10) / 10);
   const effTargets: Record<StrategyBucketId, number> = {
     nasdaq2x: regime.target2xPct,
-    dividend: Math.max(0, Math.round((config.targets.dividend - delta2x) * 10) / 10),
-    tech1x: config.targets.tech1x,
+    dividend: effDiv,
+    tech1x: effTech1x,
     safety: config.targets.safety,
     cleanup: 0,
     cash: 0,
@@ -569,37 +576,56 @@ export function evaluateStrategy(params: {
       if (role === 'isa') {
         ruleSummary = 'TIGER 미국나스닥100레버리지(합성) 100% · MDD/신고가 동적 스위칭 본진';
         taxBadge = '비과세 · 9.9% 분리과세';
-        const non2x = data.positions.filter((p) => classifyPosition(p) !== 'nasdaq2x');
+        // ISA 정리 대상(커버드콜 · S&P500 등) vs 과열 축소 후 1배 나스닥100 대기 버퍼 구분
+        const isaCleanup = data.positions.filter((p) => {
+          const b = classifyPosition(p);
+          return b !== 'nasdaq2x' && b !== 'tech1x';
+        });
+        const isa1xBuffer = data.positions.filter((p) => classifyPosition(p) === 'tech1x');
+        const keep1xBuffer = regime.id === 'ath10' || regime.id === 'ath20' || config.cooldown || nasdaq2xPct >= regime.target2xPct - 1;
+        const toSell = keep1xBuffer ? isaCleanup : [...isaCleanup, ...isa1xBuffer];
+
         let buyAmount = data.cashKRW;
-        for (const p of non2x) {
+        for (const p of toSell) {
           actions.push({
             kind: 'sell',
             code: p.code ?? p.key,
             name: p.name,
             amountKRW: p.valueKRW,
             quantity: p.quantity,
-            note: 'ISA 내부 교체 (손익통산 · 즉시 과세 없음)',
+            note: classifyPosition(p) === 'tech1x' ? '하락/재확대 구간 — ISA 1배 대기 자금 → 2배 스위칭 (세금 0원)' : 'ISA 내부 교체 (손익통산 · 즉시 과세 없음)',
           });
           buyAmount += p.valueKRW;
         }
-        if (buyAmount >= 50_000 && (non2x.length > 0 || data.cashKRW >= 100_000)) {
+        if (keep1xBuffer && isa1xBuffer.length > 0) {
+          const bufKRW = isa1xBuffer.reduce((s, p) => s + p.valueKRW, 0);
+          actions.push({
+            kind: 'hold',
+            code: isa1xBuffer[0].code ?? '133690',
+            name: `${isa1xBuffer[0].name} (1배 대기 버퍼)`,
+            amountKRW: bufKRW,
+            note: config.cooldown ? '쿨다운 유지 중 — 새 고점 대비 MDD −10% 도달 시 2배 재투입' : '과열 축소 대기 자금 유지',
+          });
+        }
+        if (buyAmount >= 50_000 && (toSell.length > 0 || (data.cashKRW >= 100_000 && !keep1xBuffer))) {
           actions.push({
             kind: 'buy',
             code: '418660',
             name: 'TIGER 미국나스닥100레버리지(합성)',
             amountKRW: buyAmount,
-            note: 'ISA 100% 집중 배치 (연 2,000만 정기입금 동일)',
+            note: 'ISA 집중 배치 (연 2,000만 정기입금 동일)',
           });
           status = 'action-now';
           statusLabel = '즉시 교체 가능';
         } else if (regime.id === 'ath10' || regime.id === 'ath20') {
           const reduceKRW = Math.max(0, bucketMap.get('nasdaq2x')!.krw - (totalKRW * regime.target2xPct) / 100);
-          if (reduceKRW >= 500_000) {
+          const isa2xKRW = data.positions.filter((p) => classifyPosition(p) === 'nasdaq2x').reduce((s, p) => s + p.valueKRW, 0);
+          if (reduceKRW >= 500_000 && isa2xKRW >= 500_000) {
             actions.push({
               kind: 'rebalance',
               code: '133690',
               name: 'TIGER 미국나스닥100 (1배 대기)',
-              amountKRW: Math.min(reduceKRW, accTotal),
+              amountKRW: Math.min(reduceKRW, isa2xKRW),
               note: `${regime.label} 과열 축소 — ISA 내부에서 2배 → 1배 전환`,
             });
             status = 'action-now';
@@ -771,22 +797,25 @@ export function evaluateStrategy(params: {
     });
 
   // ── 연간 정기입금 진행률 (입금내역 시트 자동 연동) ──
-  const sumDeposits = (match: (accName: string) => boolean, onlyYear?: number) => {
+  const sumDeposits = (match: (accName: string) => boolean, opts?: { onlyYear?: number; fromYear?: number }) => {
     if (!deposits?.rows.length) return 0;
     const idxs = deposits.accounts.map((a, i) => (match(a) ? i : -1)).filter((i) => i >= 0);
     if (!idxs.length) return 0;
     let sum = 0;
     for (const r of deposits.rows) {
-      if (onlyYear !== undefined && Number(r.date.slice(0, 4)) !== onlyYear) continue;
+      const y = Number(r.date.slice(0, 4));
+      if (opts?.onlyYear !== undefined && y !== opts.onlyYear) continue;
+      if (opts?.fromYear !== undefined && y < opts.fromYear) continue;
       for (const i of idxs) sum += r.amounts[i] ?? 0;
     }
     return Math.max(0, sum);
   };
 
-  const isaYear = sumDeposits((a) => normalizeAccountRole(a) === 'isa', year);
-  const isaCum = sumDeposits((a) => normalizeAccountRole(a) === 'isa');
-  const pen1Year = sumDeposits((a) => normalizeAccountRole(a) === 'pension1', year);
-  const irpYear = sumDeposits((a) => normalizeAccountRole(a) === 'irp', year);
+  const isaYear = sumDeposits((a) => normalizeAccountRole(a) === 'isa', { onlyYear: year });
+  // 현재 ISA 사이클(isaStartYear 이후) 누적 납입금만 집계해 3년 만기 재개설 후 1억 한도를 다시 추적
+  const isaCum = sumDeposits((a) => normalizeAccountRole(a) === 'isa', { fromYear: config.isaStartYear });
+  const pen1Year = sumDeposits((a) => normalizeAccountRole(a) === 'pension1', { onlyYear: year });
+  const irpYear = sumDeposits((a) => normalizeAccountRole(a) === 'irp', { onlyYear: year });
 
   const mkTrack = (
     id: DepositTrack['id'],
@@ -943,17 +972,19 @@ export function evaluateStrategy(params: {
     });
   }
 
-  // 3) 자산군 비율 괴리 체크
+  // 3) 자산군 비율 괴리 체크 (MDD -20/-30% 확대 구간에서는 의도적 SCHD 축소이므로 하한 경고 생략)
   const schdKRW = bucketMap.get('dividend')!.krw;
   const schdPct = pctOf(schdKRW);
-  if (schdPct > 0 && schdPct < 25) {
-    const needSchd = Math.max(0, totalKRW * 0.25 - schdKRW);
+  const schdFloor = Math.min(25, effTargets.dividend);
+  const inDeepMdd = regime.id === 'mdd20' || regime.id === 'mdd30';
+  if (!inDeepMdd && schdPct > 0 && schdPct < schdFloor) {
+    const needSchd = Math.max(0, (totalKRW * schdFloor) / 100 - schdKRW);
     pushItem({
       id: `ratio-schd-floor:${year}`,
       urgency: 'now',
       category: 'ratio',
       badge: '비중 하한',
-      title: `SCHD 비중 ${schdPct.toFixed(1)}% (권장 하한 25% 미만)`,
+      title: `SCHD 비중 ${schdPct.toFixed(1)}% (권장 하한 ${schdFloor.toFixed(0)}% 미만)`,
       detail: `배당금 및 비정기 자금을 종합계좌 SCHD에 우선 투입해 25~30% 완충력을 회복하세요 (+${fmtMan(needSchd)}).`,
       amountKRW: needSchd,
       autoDone: false,
@@ -1028,13 +1059,14 @@ export function evaluateStrategy(params: {
   const isaCapReached = isaCum >= config.isaCumulativeCap;
   const isaMatured = year > isaMaturityYear || (year === isaMaturityYear && month >= 3);
   pushItem({
-    id: `isa-reset:${isaMaturityYear}`,
-    urgency: isaCapReached ? 'now' : 'scheduled',
+    id: `isa-reset:${config.isaStartYear}`,
+    urgency: isaCapReached && isaMatured ? 'now' : 'scheduled',
     category: 'tax',
-    badge: isaCapReached ? '한도 1억 도달' : isaMatured ? '만기 도래' : `${isaMaturityYear}.03 이후`,
+    badge: isaCapReached && isaMatured ? '한도 1억 도달' : isaMatured ? '만기 도래' : `${isaMaturityYear}.03 이후`,
     title: `ISA 3년 만기 한도 리셋 (누적 ${fmtMan(isaCum)} / ${fmtMan(config.isaCumulativeCap)})`,
-    detail: '만기 해지 → 연금저축 3,000만 이체(추가 세액공제 300만) → 새 ISA 재개설(1억 한도 리셋)',
+    detail: '만기 해지 → 연금저축 3,000만 이체(추가 세액공제 300만) → 새 ISA 재개설 (체크 시 다음 3년·1억 사이클 자동 시작)',
     autoDone: false,
+    resetIsaCycleOnCheck: true,
   });
 
   // 정렬: 지금 실행 → 예정/대기 → 완료됨

@@ -74,7 +74,7 @@ export function renderStrategyPane(
     const badgeCls = c.done ? 'ok' : c.urgency === 'now' ? 'now' : 'scheduled';
     const badgeText = c.autoDone ? '자동 완료' : c.badge;
     return `<label class="st-check ${toneCls}">
-      <input type="checkbox" data-mile="${escapeHtml(c.id)}" ${c.syncBreakoutOnCheck ? 'data-sync-breakout="1"' : ''} ${c.done ? 'checked' : ''} ${c.autoDone ? 'disabled' : ''} />
+      <input type="checkbox" data-mile="${escapeHtml(c.id)}" ${c.syncBreakoutOnCheck ? 'data-sync-breakout="1"' : ''} ${c.resetIsaCycleOnCheck ? 'data-reset-isa="1"' : ''} ${c.done ? 'checked' : ''} ${c.autoDone ? 'disabled' : ''} />
       <div class="st-check-body">
         <div class="st-check-head">
           <span class="st-badge ${badgeCls}">${escapeHtml(badgeText)}</span>
@@ -322,6 +322,10 @@ export function renderStrategyPane(
       next.ndxAth = ev.regime.ndxAth;
       next.breakoutBase = ev.regime.ndxAth;
       next.cooldown = true;
+    }
+    // ISA 3년 만기 한도 리셋 체크 시 새 ISA 시작 연도(올해)로 자동 전진
+    if (box.checked && box.dataset.resetIsa === '1') {
+      next.isaStartYear = ev.year;
     }
     hooks.onConfigChange(next);
   };
