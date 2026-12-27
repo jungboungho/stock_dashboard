@@ -234,6 +234,7 @@ export function renderStrategyPane(
         </div>
         <div class="action-pills">
           ${hooks.canFetchNdx ? `<button type="button" class="btn small-btn" data-st-act="fetch-ndx" ${hooks.fetchingNdx ? 'disabled' : ''}>${hooks.fetchingNdx ? '조회 중…' : '↻ NDX 시세'}</button>` : ''}
+          ${r.ndxCurrent ? `<button type="button" class="btn small-btn" data-st-act="set-ath-now" title="현재 나스닥100 지수(${number(r.ndxCurrent)})를 새 기준 고점으로 설정">현재가 = 고점</button>` : ''}
           <button type="button" class="btn small-btn${cfg.cooldown ? ' primary' : ''}" data-st-act="toggle-cooldown" title="신고가 축소 후 새 고점 대비 -10% 도달 전까지 재확대 금지">쿨다운 ${cfg.cooldown ? 'ON' : 'OFF'}</button>
         </div>
       </div>
@@ -283,6 +284,9 @@ export function renderStrategyPane(
     else if (act === 'edit-bands') openBandsDialog(cfg, ev.regime.ndxCurrent, hooks.onConfigChange);
     else if (act === 'edit-deposits') openDepositsDialog(cfg, hooks.onConfigChange);
     else if (act === 'toggle-cooldown') hooks.onConfigChange({ ...cfg, cooldown: !cfg.cooldown });
+    else if (act === 'set-ath-now' && ev.regime.ndxCurrent) {
+      hooks.onConfigChange({ ...cfg, ndxAth: Math.round(ev.regime.ndxCurrent * 100) / 100 });
+    }
     else if (act === 'fetch-ndx') void hooks.onFetchNdx?.();
     else if (act === 'reset') {
       openConfirm('전략 설정 초기화', '목표 비중 · MDD 밴드 · 정기입금 · 체크리스트를 기본 추천값으로 되돌립니다.', '초기화', () => {

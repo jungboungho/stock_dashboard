@@ -72,7 +72,7 @@ export function defaultStrategyConfig(): StrategyConfig {
       mdd20: 55,
       mdd30: 60,
     },
-    ndxAth: 25_000,
+    ndxAth: 28_000,
     ndxCurrent: null,
     cooldown: false,
     annualDeposits: {
