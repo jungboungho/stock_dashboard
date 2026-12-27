@@ -461,7 +461,7 @@ function setTab(tab: AppTab) {
   const filtersNav = $('account-seg').closest<HTMLElement>('.filters');
   if (filtersNav) filtersNav.hidden = tab === 'watchlist' || tab === 'more';
   window.scrollTo({ top: 0 });
-  if (tab === 'analytics' && activeAnalytics === 'strategy') {
+  if (model && tab === 'analytics' && activeAnalytics === 'strategy') {
     renderStrategySection();
     if (Date.now() - ndxFetchedAt > 60_000) void fetchStrategyNdx();
   }
@@ -480,7 +480,7 @@ function setAnalyticsSub(sub: AnalyticsSub) {
     p.classList.toggle('active', p.dataset.pane === sub);
   }
   $('analytics-preset').hidden = !(sub === 'div' || sub === 'deposit');
-  if (sub === 'strategy') {
+  if (model && sub === 'strategy') {
     renderStrategySection();
     if (activeTab === 'analytics' && Date.now() - ndxFetchedAt > 60_000) void fetchStrategyNdx();
   }
@@ -2546,7 +2546,7 @@ async function fetchStrategyNdx() {
 
 function renderStrategySection() {
   const el = document.getElementById('sec-strategy');
-  if (!el) return;
+  if (!el || !model) return;
   const ids = allIds();
   const accountNames = Object.fromEntries(model.accounts.map((a) => [a.id, a.name]));
   const ev = evaluateStrategy({
