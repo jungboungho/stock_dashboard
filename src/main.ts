@@ -2489,11 +2489,11 @@ function dialogCash(account: string | null) {
   });
 }
 
-/** 전략 탭: 나스닥100(IDX:NDX) 실시간 지수 조회 (관심종목 값 우선, 중계 서버 연결 시 자동 최신화) */
+/** 전략 탭: 나스닥 종합(IDX:COMP) 실시간 지수 조회 (관심종목 값 우선, 중계 서버 연결 시 자동 최신화) */
 function currentNdxPrice(): number | null {
   if (liveNdxPrice && liveNdxPrice > 0) return liveNdxPrice;
   const wl = excelBook?.watchlist ?? DUMMY_WATCHLIST;
-  const hit = wl.items.find((i) => i.code === 'IDX:NDX' && i.price && i.price > 0);
+  const hit = wl.items.find((i) => i.code === 'IDX:COMP' && i.price && i.price > 0);
   if (hit?.price) return hit.price;
   return null;
 }
@@ -2505,8 +2505,8 @@ async function fetchStrategyNdx() {
   fetchingNdx = true;
   renderStrategySection();
   try {
-    const res = await fetchQuotes(settings, [{ code: 'IDX:NDX', currency: 'USD' }], false);
-    const p = res.prices['IDX:NDX'];
+    const res = await fetchQuotes(settings, [{ code: 'IDX:COMP', currency: 'USD' }], false);
+    const p = res.prices['IDX:COMP'];
     if (p && p > 0) {
       liveNdxPrice = p;
       ndxFetchedAt = Date.now();

@@ -206,7 +206,7 @@ export function renderStrategyPane(
     <!-- 1. 핵심 요약 KPI + 우선 실행 액션 -->
     <div class="mini-kpis st-kpis">
       <div><div class="label">실질 주식 노출도</div><div class="value">${pct1(ev.effectiveExposurePct)} <small class="muted">/ 목표 ${pct1(ev.targetExposurePct)}</small></div></div>
-      <div><div class="label">현재 나스닥100 구간</div><div class="value"><span class="${regimeTone}">${escapeHtml(r.label)}</span></div></div>
+      <div><div class="label">현재 나스닥 종합 구간</div><div class="value"><span class="${regimeTone}">${escapeHtml(r.label)}</span></div></div>
       <div><div class="label">목표 2배 비중</div><div class="value">${r.target2xPct}% <small class="muted">(평시 ${r.base2xPct}%)</small></div></div>
       <div><div class="label">연간 정기입금 계획</div><div class="value">${wonShort(totalAnnualGoal)}</div></div>
     </div>
@@ -225,16 +225,16 @@ export function renderStrategyPane(
       <div class="st-buckets">${bucketsHtml}</div>
     </div>
 
-    <!-- 3. 나스닥100 MDD · 신고가 동적 밴드 -->
+    <!-- 3. 나스닥 종합 MDD · 신고가 동적 밴드 -->
     <div class="st-section">
       <div class="st-sec-head">
         <div>
-          <h3>나스닥100 (IDX:NDX) MDD · 신고가 트리거</h3>
+          <h3>나스닥 종합 (IDX:COMP) MDD · 신고가 트리거</h3>
           <p class="hint">현재 ${r.ndxCurrent ? `<b>${number(r.ndxCurrent)}</b>` : '미조회'} · ${escapeHtml(ndxDeltaText)}</p>
         </div>
         <div class="action-pills">
-          ${hooks.canFetchNdx ? `<button type="button" class="btn small-btn" data-st-act="fetch-ndx" ${hooks.fetchingNdx ? 'disabled' : ''}>${hooks.fetchingNdx ? '조회 중…' : '↻ NDX 시세'}</button>` : ''}
-          ${r.ndxCurrent ? `<button type="button" class="btn small-btn" data-st-act="set-ath-now" title="현재 나스닥100 지수(${number(r.ndxCurrent)})를 새 기준 고점으로 설정">현재가 = 고점</button>` : ''}
+          ${hooks.canFetchNdx ? `<button type="button" class="btn small-btn" data-st-act="fetch-ndx" ${hooks.fetchingNdx ? 'disabled' : ''}>${hooks.fetchingNdx ? '조회 중…' : '↻ 나스닥 시세'}</button>` : ''}
+          ${r.ndxCurrent ? `<button type="button" class="btn small-btn" data-st-act="set-ath-now" title="현재 나스닥 종합 지수(${number(r.ndxCurrent)})를 새 기준 고점으로 설정">현재가 = 고점</button>` : ''}
           <button type="button" class="btn small-btn${cfg.cooldown ? ' primary' : ''}" data-st-act="toggle-cooldown" title="신고가 축소 후 새 고점 대비 -10% 도달 전까지 재확대 금지">쿨다운 ${cfg.cooldown ? 'ON' : 'OFF'}</button>
         </div>
       </div>
@@ -242,7 +242,7 @@ export function renderStrategyPane(
       ${r.cooldownActive ? '<p class="st-cooldown-note">쿨다운 ON — 직전 축소 이후 새 고점 대비 −10% 하락 전까지 2배 재확대를 보류합니다.</p>' : ''}
       <div class="table-wrap">
         <table class="data st-band-table">
-          <thead><tr><th>구간</th><th>NDX 기준선</th><th>목표 2배</th><th class="left">실행 규칙</th></tr></thead>
+          <thead><tr><th>구간</th><th>나스닥 기준선</th><th>목표 2배</th><th class="left">실행 규칙</th></tr></thead>
           <tbody>${bandsHtml}</tbody>
         </table>
       </div>
@@ -337,10 +337,20 @@ function openTargetsDialog(cfg: StrategyConfig, save: (next: StrategyConfig) => 
 function openBandsDialog(cfg: StrategyConfig, liveNdx: number | null, save: (next: StrategyConfig) => void) {
   openForm({
     title: 'MDD · 신고가 2배 비중 밴드',
-    description: '나스닥100(NDX) 기준 전고점과 각 구간 도달 시 목표 나스닥 2배 비중(%)을 직접 조정합니다.',
+    description: '나스닥 종합(IDX:COMP) 기준 전고점과 각 구간 도달 시 목표 나스닥 2배 비중(%)을 직접 조정합니다.',
     fields: [
-      { name: 'ndxAth', label: '나스닥100 기준 전고점 (포인트)', type: 'number', step: 'any', value: cfg.ndxAth, required: true, hint: liveNdx ? `현재 조회 지수: ${number(liveNdx)}` : '신고가 돌파 시 기준 고점을 갱신하세요' },
-      { name: 'ndxCurrent', label: '나스닥100 현재가 (수동 폴백, 선택)', type: 'number', step: 'any', value: cfg.ndxCurrent, hint: '비우면 실시간 IDX:NDX 시세를 사용합니다' },
+      {
+        name: 'ndxAth',
+        label: '나스닥 종합 기준 전고점 (포인트)',
+        type: 'number',
+        step: 'any',
+        value: cfg.ndxAth,
+        required: true,
+        hint: liveNdx
+          ? `현재 지수 ${number(liveNdx)} · 2026.10.06 최고점 장중 27,722.75 / 종가 27,599.89`
+          : '2026.10.06 사상 최고치: 장중 27,722.75 / 종가 27,599.89',
+      },
+      { name: 'ndxCurrent', label: '나스닥 종합 현재가 (수동 폴백, 선택)', type: 'number', step: 'any', value: cfg.ndxCurrent, hint: '비우면 실시간 IDX:COMP 시세를 사용합니다' },
       { name: 'ath20', label: '신고가 +20% 돌파 시 목표 2배 (%)', type: 'number', step: '1', value: cfg.bands.ath20, required: true },
       { name: 'ath10', label: '신고가 +10% 돌파 시 목표 2배 (%)', type: 'number', step: '1', value: cfg.bands.ath10, required: true },
       { name: 'base', label: '평시 (고점 ~ −9.9%) 목표 2배 (%)', type: 'number', step: '1', value: cfg.bands.base, required: true },

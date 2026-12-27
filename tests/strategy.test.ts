@@ -48,9 +48,14 @@ describe('전략 설정 및 종목 분류', () => {
     expect(classifyPosition({ code: '458730', name: 'TIGER 미국배당다우존스' })).toBe('cleanup');
     expect(classifyPosition({ code: 'TLT', name: '아이셰어즈 20+년 미국 국채 ETF' })).toBe('cleanup');
   });
+  it('예전 NDX 기본값(25000/28000)은 나스닥 종합 사상 최고치(27,722.75)로 자동 전환된다', () => {
+    const oldSaved = normalizeStrategyConfig({ ndxAth: 25_000 });
+    expect(oldSaved.benchmark).toBe('IDX:COMP');
+    expect(oldSaved.ndxAth).toBe(27_722.75);
+  });
 });
 
-describe('나스닥100 MDD · 신고가 동적 밴드 판정', () => {
+describe('나스닥 종합 MDD · 신고가 동적 밴드 판정', () => {
   const cfg = defaultStrategyConfig();
   cfg.ndxAth = 20_000;
 

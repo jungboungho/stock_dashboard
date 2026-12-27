@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────
 // 공격형 바벨 · 세금 최적화 리밸런싱 전략 엔진
 //  - 평시 목표 비중 (기본: 나스닥2배 45% · 배당주 SCHD 28% · 테크TOP10 24.5% · 안전자산 TDF 2.5%)
-//  - 나스닥100(IDX:NDX) 전고점 대비 MDD(-10/-20/-30%) · 신고가(+10/+20%) 동적 2배 밴드
+//  - 나스닥 종합지수(IDX:COMP) 전고점 대비 MDD(-10/-20/-30%) · 신고가(+10/+20%) 동적 2배 밴드
 //  - 5개 계좌(ISA · 연금1 · IRP · 연금2 · 종합)별 세금 최적화 매도/매수 액션 계산
 //  - 연간 정기입금(ISA 2,000만 · 연금1 624만 · IRP 300만) 진행률 및 절세 마일스톤 추적
 // ─────────────────────────────────────────────────────────────
@@ -19,7 +19,7 @@ export interface StrategyConfig {
     tech1x: number;
     safety: number;
   };
-  /** 나스닥100(NDX) 구간별 나스닥 2배 목표 비중 (%) */
+  /** 나스닥 종합(IDX:COMP) 구간별 나스닥 2배 목표 비중 (%) */
   bands: {
     ath20: number;
     ath10: number;
@@ -28,9 +28,11 @@ export interface StrategyConfig {
     mdd20: number;
     mdd30: number;
   };
-  /** 나스닥100(NDX) 기준 전고점 (포인트) */
+  /** 기준 지수 코드 (기본: IDX:COMP 나스닥 종합) */
+  benchmark: 'IDX:COMP';
+  /** 나스닥 종합(IDX:COMP) 기준 전고점 (포인트 — 기본 2026.10.06 장중 사상 최고치 27,722.75) */
   ndxAth: number;
-  /** 수동 입력 현재가 (실시간 IDX:NDX 시세가 없을 때 폴백) */
+  /** 수동 입력 현재가 (실시간 IDX:COMP 시세가 없을 때 폴백) */
   ndxCurrent: number | null;
   /** 신고가 축소 후 새 고점 대비 -10% 전까지 2배 재확대 금지 쿨다운 */
   cooldown: boolean;
@@ -56,6 +58,9 @@ export const STRATEGY_KEY = 'stock-dashboard:strategy:v1';
 export const STRATEGY_SETTING = '전략 설정';
 export const STRATEGY_SETTING_NOTE = '분석 → 전략 탭의 목표 비중 · MDD 밴드 · 정기입금 설정 (대시보드가 관리)';
 
+/** 나스닥 종합지수 사상 최고치 (2026-10-06 장중 27,722.75 / 종가 27,599.89) */
+export const DEFAULT_COMP_ATH = 27_722.75;
+
 export function defaultStrategyConfig(): StrategyConfig {
   return {
     targets: {
@@ -72,7 +77,8 @@ export function defaultStrategyConfig(): StrategyConfig {
       mdd20: 55,
       mdd30: 60,
     },
-    ndxAth: 28_000,
+    benchmark: 'IDX:COMP',
+    ndxAth: DEFAULT_COMP_ATH,
     ndxCurrent: null,
     cooldown: false,
     annualDeposits: {
@@ -101,6 +107,9 @@ export function normalizeStrategyConfig(raw: unknown): StrategyConfig {
   const b = (r.bands ?? {}) as Record<string, unknown>;
   const ad = (r.annualDeposits ?? {}) as Record<string, unknown>;
   const base2x = numOr(b.base, numOr(t.nasdaq2x, d.bands.base, 0, 100), 0, 100);
+  // 예전 IDX:NDX 기준 기본값(25000 / 28000)으로 저장돼 있던 설정은 IDX:COMP 사상 최고치(27,722.75)로 자동 전환
+  const rawAth = numOr(r.ndxAth, d.ndxAth, 100, 1_000_000);
+  const migratedAth = r.benchmark !== 'IDX:COMP' && (rawAth === 25_000 || rawAth === 28_000) ? d.ndxAth : rawAth;
   return {
     targets: {
       nasdaq2x: numOr(t.nasdaq2x, base2x, 0, 100),
@@ -116,7 +125,8 @@ export function normalizeStrategyConfig(raw: unknown): StrategyConfig {
       mdd20: numOr(b.mdd20, d.bands.mdd20, 0, 100),
       mdd30: numOr(b.mdd30, d.bands.mdd30, 0, 100),
     },
-    ndxAth: numOr(r.ndxAth, d.ndxAth, 100, 1_000_000),
+    benchmark: 'IDX:COMP',
+    ndxAth: migratedAth,
     ndxCurrent: r.ndxCurrent == null || r.ndxCurrent === '' ? null : numOr(r.ndxCurrent, 0, 1, 1_000_000) || null,
     cooldown: Boolean(r.cooldown),
     annualDeposits: {
