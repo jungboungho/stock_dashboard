@@ -7,6 +7,7 @@ import {
   normalizeStrategyConfig,
   type AccountPlaybook,
   type BucketStatus,
+  type ChecklistItem,
   type StrategyConfig,
   type StrategyEvaluation,
 } from '../domain/strategy';
@@ -64,18 +65,38 @@ export function renderStrategyPane(
         </div>`
       : '';
 
-  const priorityHtml = ev.priorities
-    .map(
-      (p) => `<div class="st-priority ${p.priority}">
-        <div class="st-priority-head">
-          <span class="st-badge ${p.priority}">${escapeHtml(p.badge)}</span>
-          <strong>${escapeHtml(p.title)}</strong>
-          ${p.amountKRW ? `<span class="st-amt">${wonShort(p.amountKRW)}</span>` : ''}
+  const nowItems = ev.checklist.filter((c) => c.urgency === 'now');
+  const schedItems = ev.checklist.filter((c) => c.urgency === 'scheduled');
+  const doneItems = ev.checklist.filter((c) => c.done);
+
+  const renderCheckRow = (c: ChecklistItem) => {
+    const toneCls = c.done ? 'done' : c.urgency;
+    const badgeCls = c.done ? 'ok' : c.urgency === 'now' ? 'now' : 'scheduled';
+    const badgeText = c.autoDone ? '자동 완료' : c.badge;
+    return `<label class="st-check ${toneCls}">
+      <input type="checkbox" data-mile="${escapeHtml(c.id)}" ${c.syncBreakoutOnCheck ? 'data-sync-breakout="1"' : ''} ${c.done ? 'checked' : ''} ${c.autoDone ? 'disabled' : ''} />
+      <div class="st-check-body">
+        <div class="st-check-head">
+          <span class="st-badge ${badgeCls}">${escapeHtml(badgeText)}</span>
+          <strong>${escapeHtml(c.title)}</strong>
+          ${c.amountKRW ? `<span class="st-amt">${wonShort(c.amountKRW)}</span>` : ''}
         </div>
-        <p class="st-priority-detail">${escapeHtml(p.detail)}</p>
-      </div>`,
-    )
-    .join('');
+        <p class="st-priority-detail">${escapeHtml(c.detail)}</p>
+      </div>
+    </label>`;
+  };
+
+  const activeChecklistHtml =
+    nowItems.length || schedItems.length
+      ? `${nowItems.map(renderCheckRow).join('')}${schedItems.map(renderCheckRow).join('')}`
+      : '<div class="st-priority monitor"><strong>현재 즉시 처리할 액션이 없습니다</strong><p class="st-priority-detail">정기입금과 나스닥 MDD · 신고가 트리거 도달 시 자동으로 할 일이 표시됩니다.</p></div>';
+
+  const doneChecklistHtml = doneItems.length
+    ? `<details class="st-done-details">
+        <summary>완료된 항목 ${doneItems.length}건 보기</summary>
+        <div class="st-checklist done-list">${doneItems.map(renderCheckRow).join('')}</div>
+      </details>`
+    : '';
 
   const bucketsHtml = ev.buckets
     .map((b) => {
@@ -177,21 +198,6 @@ export function renderStrategyPane(
     })
     .join('');
 
-  const milestonesHtml = ev.milestones
-    .map(
-      (m) => `<label class="st-mile${m.done ? ' done' : ''}">
-        <input type="checkbox" data-mile="${escapeHtml(m.id)}" ${m.done ? 'checked' : ''} ${m.autoDone ? 'disabled' : ''} />
-        <div class="st-mile-body">
-          <div class="st-mile-top">
-            <strong>${escapeHtml(m.title)}</strong>
-            <span class="chip ${m.done ? 'ok' : ''}">${m.autoDone ? '자동 완료' : escapeHtml(m.timing)}</span>
-          </div>
-          <small class="muted">${escapeHtml(m.detail)}</small>
-        </div>
-      </label>`,
-    )
-    .join('');
-
   const totalAnnualGoal = cfg.annualDeposits.isa + cfg.annualDeposits.pension1 + cfg.annualDeposits.irp;
 
   container.innerHTML = `
@@ -208,7 +214,7 @@ export function renderStrategyPane(
       </div>
     </div>
 
-    <!-- 1. 핵심 요약 KPI + 우선 실행 액션 -->
+    <!-- 1. 핵심 요약 KPI -->
     <div class="mini-kpis st-kpis">
       <div><div class="label">실질 주식 노출도</div><div class="value">${pct1(ev.effectiveExposurePct)} <small class="muted">/ 목표 ${pct1(ev.targetExposurePct)}</small></div></div>
       <div><div class="label">현재 나스닥 종합 구간</div><div class="value"><span class="${regimeTone}">${escapeHtml(r.label)}</span></div></div>
@@ -216,9 +222,21 @@ export function renderStrategyPane(
       <div><div class="label">연간 정기입금 계획</div><div class="value">${wonShort(totalAnnualGoal)}</div></div>
     </div>
 
+    <!-- 2. 상황별 동적 실행 체크리스트 -->
     <div class="st-section">
-      <h3>지금 해야 할 우선 액션</h3>
-      <div class="st-priorities">${priorityHtml}</div>
+      <div class="st-sec-head">
+        <div>
+          <h3>상황별 실행 체크리스트</h3>
+          <p class="hint">${ev.year}년 ${ev.month}월 · MDD · 비율 · 입금 상태에 따라 자동 갱신 (잔고/입금 반영 시 자동 완료)</p>
+        </div>
+        <div class="st-counts">
+          ${nowItems.length ? `<span class="st-badge now">지금 실행 ${nowItems.length}</span>` : ''}
+          ${schedItems.length ? `<span class="st-badge scheduled">예정 · 대기 ${schedItems.length}</span>` : ''}
+          ${doneItems.length ? `<span class="st-badge ok">완료 ${doneItems.length}</span>` : ''}
+        </div>
+      </div>
+      <div class="st-checklist">${activeChecklistHtml}</div>
+      ${doneChecklistHtml}
     </div>
 
     <!-- 2. 자산군 목표 vs 현재 괴리율 -->
@@ -262,22 +280,13 @@ export function renderStrategyPane(
       <div class="st-acc-grid">${accountHtml}</div>
     </div>
 
-    <!-- 5. 정기입금 진행률 + 절세 마일스톤 -->
-    <div class="st-bottom-grid">
-      <div class="st-section">
-        <div class="st-sec-head">
-          <h3>${ev.year}년 정기입금 진행률</h3>
-          <span class="hint">입금내역 시트 자동 집계</span>
-        </div>
-        <div class="st-deps">${depositsHtml}</div>
+    <!-- 5. 정기입금 진행률 -->
+    <div class="st-section">
+      <div class="st-sec-head">
+        <h3>${ev.year}년 정기입금 진행률</h3>
+        <span class="hint">입금내역 시트 자동 집계 · 연도 변경 시 체크리스트 자동 리셋</span>
       </div>
-      <div class="st-section">
-        <div class="st-sec-head">
-          <h3>절세 · 리밸런싱 체크리스트</h3>
-          <span class="hint">항목을 눌러 완료 표시</span>
-        </div>
-        <div class="st-miles">${milestonesHtml}</div>
-      </div>
+      <div class="st-deps-grid">${depositsHtml}</div>
     </div>
   `;
 
@@ -307,7 +316,14 @@ export function renderStrategyPane(
     const set = new Set(cfg.doneMilestones);
     if (box.checked) set.add(id);
     else set.delete(id);
-    hooks.onConfigChange({ ...cfg, doneMilestones: [...set] });
+    const next: StrategyConfig = { ...cfg, doneMilestones: [...set] };
+    // 신고가 +10%/+20% 축소 체크 완료 시 기준선 자동 동기화 + 쿨다운 ON
+    if (box.checked && box.dataset.syncBreakout === '1') {
+      next.ndxAth = ev.regime.ndxAth;
+      next.breakoutBase = ev.regime.ndxAth;
+      next.cooldown = true;
+    }
+    hooks.onConfigChange(next);
   };
 }
 

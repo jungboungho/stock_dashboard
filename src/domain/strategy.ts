@@ -395,12 +395,22 @@ export interface AccountPlaybook {
   actions: AccountActionItem[];
 }
 
-export interface PriorityAction {
-  priority: 'now' | 'scheduled' | 'monitor';
+export type ChecklistUrgency = 'now' | 'scheduled' | 'done';
+export type ChecklistCategory = 'mdd' | 'ratio' | 'account' | 'deposit' | 'tax';
+
+export interface ChecklistItem {
+  /** 상황별 고유 ID (연도 · MDD/신고가 사이클 · 계좌 포함 → 다음 해/사이클에 자동 재생성) */
+  id: string;
+  urgency: ChecklistUrgency;
+  category: ChecklistCategory;
   badge: string;
   title: string;
   detail: string;
   amountKRW?: number;
+  autoDone: boolean;
+  done: boolean;
+  /** 신고가 +10%/+20% 축소 체크 시 기준선 동기화 + 쿨다운 ON 연동 */
+  syncBreakoutOnCheck?: boolean;
 }
 
 export interface DepositTrack {
@@ -415,16 +425,6 @@ export interface DepositTrack {
   cumulativeCapKRW?: number;
 }
 
-export interface MilestoneItem {
-  id: string;
-  title: string;
-  detail: string;
-  timing: string;
-  autoDone: boolean;
-  done: boolean;
-  manual: boolean;
-}
-
 export interface StrategyEvaluation {
   totalKRW: number;
   effectiveExposurePct: number;
@@ -432,10 +432,10 @@ export interface StrategyEvaluation {
   regime: RegimeEvaluation;
   buckets: BucketStatus[];
   accountPlans: AccountPlaybook[];
-  priorities: PriorityAction[];
+  checklist: ChecklistItem[];
   deposits: DepositTrack[];
-  milestones: MilestoneItem[];
   year: number;
+  month: number;
 }
 
 const BUCKET_META: Record<StrategyBucketId, string> = {
@@ -468,6 +468,7 @@ export function evaluateStrategy(params: {
 }): StrategyEvaluation {
   const { positions, cashByAccount, accountNames, deposits, asOf, config, liveNdxPrice } = params;
   const year = Number(asOf.slice(0, 4)) || new Date().getFullYear();
+  const month = Number(asOf.slice(5, 7)) || new Date().getMonth() + 1;
   const regime = evaluateRegime(config, liveNdxPrice);
 
   // 계좌명 표준화
@@ -769,61 +770,6 @@ export function evaluateStrategy(params: {
       };
     });
 
-  // ── 지금 해야 할 우선 액션 Top 리스트 ──
-  const priorities: PriorityAction[] = [];
-  const immediateAccs = accountPlans.filter((a) => a.status === 'action-now');
-  for (const a of immediateAccs) {
-    const sells = a.actions.filter((x) => x.kind === 'sell');
-    const buys = a.actions.filter((x) => x.kind === 'buy' || x.kind === 'rebalance');
-    const sellAmt = sells.reduce((s, x) => s + x.amountKRW, 0);
-    priorities.push({
-      priority: 'now',
-      badge: '즉시 실행',
-      title: `${a.account} 계좌 ${sells.length ? '교체 매매' : '리밸런싱'} (${a.taxBadge})`,
-      detail: sells.length
-        ? `${sells.map((s) => s.name).join(', ')} 매도 → ${buys.map((b) => b.name).join(', ')} 매수`
-        : buys.map((b) => `${b.name} (${b.note})`).join(' · '),
-      amountKRW: sellAmt || buys[0]?.amountKRW,
-    });
-  }
-  const scheduledAccs = accountPlans.filter((a) => a.status === 'action-scheduled');
-  for (const a of scheduledAccs) {
-    const sells = a.actions.filter((x) => x.kind === 'sell');
-    const sellAmt = sells.reduce((s, x) => s + x.amountKRW, 0);
-    priorities.push({
-      priority: 'scheduled',
-      badge: a.statusLabel,
-      title: `${a.account} ${sells.map((s) => s.code).join(' · ')} → QLD 전환`,
-      detail: `${config.taxFreeUsedYear}년 250만 공제 소진 상태 · ${config.taxFreeUsedYear + 1}년 1월 이후 매도 시 신규 공제 적용 (예상 양도세 약 ${Math.round(a.estimatedTaxKRW / 10_000).toLocaleString()}만)`,
-      amountKRW: sellAmt,
-    });
-  }
-  if (regime.id !== 'base') {
-    priorities.push({
-      priority: regime.id === 'mdd10' || regime.id === 'mdd20' || regime.id === 'mdd30' ? 'now' : 'monitor',
-      badge: regime.label,
-      title: `나스닥 2배 목표 비중 ${regime.target2xPct}% 구간 진입`,
-      detail: regime.actionText,
-    });
-  }
-  const schdPct = pctOf(bucketMap.get('dividend')!.krw);
-  if (schdPct > 0 && schdPct < 25) {
-    priorities.push({
-      priority: 'monitor',
-      badge: '비중 하한',
-      title: `SCHD 비중 ${schdPct.toFixed(1)}% (권장 하한 25% 미만)`,
-      detail: '배당금 및 비정기 여력 자금을 종합계좌 SCHD에 투입해 리밸런싱 완충력을 유지하세요.',
-    });
-  }
-  if (!priorities.length) {
-    priorities.push({
-      priority: 'monitor',
-      badge: '유지',
-      title: '현재 모든 계좌가 목표 전략에 맞게 정렬되어 있습니다',
-      detail: '정기입금(ISA 2,000만 · 연금1 월 52만 · IRP 300만)과 MDD/신고가 트리거 구간만 주기적으로 점검하세요.',
-    });
-  }
-
   // ── 연간 정기입금 진행률 (입금내역 시트 자동 연동) ──
   const sumDeposits = (match: (accName: string) => boolean, onlyYear?: number) => {
     if (!deposits?.rows.length) return 0;
@@ -869,51 +815,232 @@ export function evaluateStrategy(params: {
     mkTrack('irp', 'IRP', irpYear, config.annualDeposits.irp, 'TOP10 70% (210만) + TDF2050 30% (90만)'),
   ];
 
-  // ── 절세 · 운영 마일스톤 체크리스트 ──
-  const isaDone = accountPlans.find((a) => a.role === 'isa')?.status === 'aligned';
-  const pen1Done = accountPlans.find((a) => a.role === 'pension1')?.status === 'aligned';
-  const genCleanupDone = !accountPlans.find((a) => a.role === 'general')?.actions.some((x) => x.kind === 'sell');
+  // ── 상황별 동적 실행 체크리스트 (연도·월 · MDD/신고가 · 비율 · 계좌 · 정기입금 · 세제) ──
   const doneSet = new Set(config.doneMilestones);
-  const isaMaturityYear = config.isaStartYear + 3;
+  const checklist: ChecklistItem[] = [];
+  const pushItem = (raw: Omit<ChecklistItem, 'done'>) => {
+    const done = raw.autoDone || doneSet.has(raw.id);
+    checklist.push({ ...raw, done, urgency: done ? 'done' : raw.urgency });
+  };
+  const fmtMan = (krw: number) => `${Math.round(krw / 10_000).toLocaleString()}만`;
+  const fmtNum = (n: number) => n.toLocaleString('ko-KR', { maximumFractionDigits: 2 });
 
-  const milestones: MilestoneItem[] = [
-    {
-      id: 'switch-isa-pen1',
-      title: 'ISA · 연금1 세금 0원 교체 완료',
-      detail: 'ISA(커버드콜·S&P500 → 나스닥2배 100%) 및 연금1(배당·S&P500 → 테크TOP10 100%)',
-      timing: '즉시 가능',
-      autoDone: Boolean(isaDone && pen1Done),
-      done: Boolean(isaDone && pen1Done) || doneSet.has('switch-isa-pen1'),
-      manual: !(isaDone && pen1Done),
-    },
-    {
-      id: 'switch-general-qld',
-      title: '종합계좌 TSLA · TLT → QLD 전환',
-      detail: `${config.taxFreeUsedYear + 1}년 1월 이후 매도로 연 250만 양도세 기본공제 신규 적용`,
-      timing: `${config.taxFreeUsedYear + 1}.01 이후`,
-      autoDone: genCleanupDone,
-      done: genCleanupDone || doneSet.has('switch-general-qld'),
-      manual: !genCleanupDone,
-    },
-    {
-      id: `tax-free-${year + 1}`,
-      title: `${year + 1}년 연말 양도세 250만 공제 리밸런싱`,
-      detail: '종합계좌 실현차익 250만 원 한도 내 초과 비중 정리 · 취득단가 리셋',
-      timing: `${year + 1}.12`,
+  // 1) MDD / 신고가 트리거 액션
+  const current2xKRW = bucketMap.get('nasdaq2x')!.krw;
+  const target2xKRW = (totalKRW * regime.target2xPct) / 100;
+  if (regime.id === 'mdd10' || regime.id === 'mdd20' || regime.id === 'mdd30') {
+    const needKRW = Math.max(0, target2xKRW - current2xKRW);
+    const autoDone = nasdaq2xPct >= regime.target2xPct - 1.5;
+    pushItem({
+      id: `mdd:${Math.round(regime.ndxAth)}:${regime.id}`,
+      urgency: 'now',
+      category: 'mdd',
+      badge: regime.label,
+      title: `${regime.label} — 나스닥 2배 비중 ${regime.target2xPct}%로 확대`,
+      detail: `${regime.actionText} · 현재 ${nasdaq2xPct.toFixed(1)}% → 목표 ${regime.target2xPct}%${needKRW >= 100_000 ? ` (+${fmtMan(needKRW)})` : ''}`,
+      amountKRW: needKRW >= 100_000 ? needKRW : undefined,
+      autoDone,
+    });
+  } else if (regime.id === 'ath10' || regime.id === 'ath20') {
+    const excessKRW = Math.max(0, current2xKRW - target2xKRW);
+    const autoDone = nasdaq2xPct <= regime.target2xPct + 1.5;
+    pushItem({
+      id: `ath:${Math.round(regime.breakoutBase)}:${regime.id}`,
+      urgency: 'now',
+      category: 'mdd',
+      badge: regime.label,
+      title: `${regime.label} — 나스닥 2배 비중 ${regime.target2xPct}%로 축소`,
+      detail: `${regime.actionText} · 체크 시 신고가 기준선 동기화 및 쿨다운 ON`,
+      amountKRW: excessKRW >= 100_000 ? excessKRW : undefined,
+      autoDone,
+      syncBreakoutOnCheck: true,
+    });
+  } else if (regime.nextDown && Math.abs(regime.nextDown.pctAway) <= 2.5 && regime.deltaPct !== null) {
+    pushItem({
+      id: `mdd-watch:${Math.round(regime.ndxAth)}`,
+      urgency: 'scheduled',
+      category: 'mdd',
+      badge: `임박 (${regime.nextDown.pctAway.toFixed(1)}%)`,
+      title: `나스닥 종합 ${regime.nextDown.label} (${fmtNum(regime.nextDown.triggerPrice)}) 근접 — 확대 대기`,
+      detail: `현재 역대 최고점 대비 ${regime.deltaPct.toFixed(2)}% · 도달 시 목표 2배 ${config.bands.mdd10}%로 확대 예정`,
       autoDone: false,
-      done: doneSet.has(`tax-free-${year + 1}`),
-      manual: true,
-    },
-    {
-      id: 'isa-reset-cycle',
-      title: `ISA 3년 만기 한도 리셋 (${isaMaturityYear}.03 이후 · 누적 1억 도달 시)`,
-      detail: '만기 해지 → 연금저축 3,000만 이체(추가 세액공제 300만) → 새 ISA 재개설(1억 한도 리셋)',
-      timing: `${isaMaturityYear}~${isaMaturityYear + 1}`,
+    });
+  }
+
+  // 2) 계좌별 교체 · 법정 안전자산 액션 (잔고 연동 자동 완료)
+  const isaPlan = accountPlans.find((a) => a.role === 'isa');
+  if (isaPlan) {
+    const sells = isaPlan.actions.filter((x) => x.kind === 'sell');
+    const sellAmt = sells.reduce((s, x) => s + x.amountKRW, 0);
+    pushItem({
+      id: 'account-isa-switch',
+      urgency: 'now',
+      category: 'account',
+      badge: '즉시 · 세금 0원',
+      title: 'ISA 계좌 교체 매매 (나스닥 2배 100%)',
+      detail: sells.length
+        ? `${sells.map((s) => s.name).join(', ')} 매도 → TIGER 미국나스닥100레버리지(합성) 매수`
+        : 'ISA 나스닥100레버리지(합성) 100% 정렬 완료',
+      amountKRW: sellAmt || undefined,
+      autoDone: sells.length === 0,
+    });
+  }
+
+  const pen1Plan = accountPlans.find((a) => a.role === 'pension1');
+  if (pen1Plan) {
+    const sells = pen1Plan.actions.filter((x) => x.kind === 'sell');
+    const sellAmt = sells.reduce((s, x) => s + x.amountKRW, 0);
+    pushItem({
+      id: 'account-pen1-switch',
+      urgency: 'now',
+      category: 'account',
+      badge: '즉시 · 세금 0원',
+      title: '연금1 계좌 교체 매매 (미국테크TOP10 100%)',
+      detail: sells.length
+        ? `${sells.map((s) => s.name).join(', ')} 매도 → TIGER 미국테크TOP10 INDXX 매수`
+        : '연금1 미국테크TOP10 100% 정렬 완료',
+      amountKRW: sellAmt || undefined,
+      autoDone: sells.length === 0,
+    });
+  }
+
+  const irpPlan = accountPlans.find((a) => a.role === 'irp');
+  if (irpPlan) {
+    const irpNeeds = irpPlan.status !== 'aligned';
+    const irpBuy = irpPlan.actions.find((x) => x.kind === 'buy');
+    pushItem({
+      id: 'account-irp-safety',
+      urgency: 'now',
+      category: 'ratio',
+      badge: irpPlan.statusLabel,
+      title: irpNeeds ? `IRP 리밸런싱 (${irpPlan.statusLabel})` : 'IRP TOP10 70% · TDF 30% 법정 비중 충족',
+      detail: irpNeeds
+        ? irpPlan.actions.map((x) => `${x.name} (${x.note})`).join(' · ')
+        : irpPlan.actions[0]?.name ?? '안전자산 30% 규정 충족',
+      amountKRW: irpBuy?.amountKRW,
+      autoDone: !irpNeeds,
+    });
+  }
+
+  const genPlan = accountPlans.find((a) => a.role === 'general');
+  if (genPlan) {
+    const sells = genPlan.actions.filter((x) => x.kind === 'sell');
+    const sellAmt = sells.reduce((s, x) => s + x.amountKRW, 0);
+    const waitingNextYear = year <= config.taxFreeUsedYear;
+    pushItem({
+      id: 'account-gen-qld',
+      urgency: waitingNextYear ? 'scheduled' : 'now',
+      category: 'account',
+      badge: waitingNextYear ? `${config.taxFreeUsedYear + 1}.01 이후` : '지금 실행 · 공제 적용',
+      title: sells.length ? `종합 ${sells.map((s) => s.code).join(' · ')} → QLD 전환` : '종합계좌 SCHD + QLD 전환 완료',
+      detail: sells.length
+        ? waitingNextYear
+          ? `${config.taxFreeUsedYear}년 250만 공제 소진 → ${config.taxFreeUsedYear + 1}년 1월 이후 매도로 신규 공제 활용 (예상 양도세 약 ${fmtMan(genPlan.estimatedTaxKRW)})`
+          : `${year}년 250만 공제 적용 가능 · 전환 시 예상 양도세 약 ${fmtMan(genPlan.estimatedTaxKRW)}`
+        : '정리 대상 종목 없음 (SCHD 무매도 + QLD 구성 완료)',
+      amountKRW: sellAmt || undefined,
+      autoDone: sells.length === 0,
+    });
+  }
+
+  // 3) 자산군 비율 괴리 체크
+  const schdKRW = bucketMap.get('dividend')!.krw;
+  const schdPct = pctOf(schdKRW);
+  if (schdPct > 0 && schdPct < 25) {
+    const needSchd = Math.max(0, totalKRW * 0.25 - schdKRW);
+    pushItem({
+      id: `ratio-schd-floor:${year}`,
+      urgency: 'now',
+      category: 'ratio',
+      badge: '비중 하한',
+      title: `SCHD 비중 ${schdPct.toFixed(1)}% (권장 하한 25% 미만)`,
+      detail: `배당금 및 비정기 자금을 종합계좌 SCHD에 우선 투입해 25~30% 완충력을 회복하세요 (+${fmtMan(needSchd)}).`,
+      amountKRW: needSchd,
       autoDone: false,
-      done: doneSet.has('isa-reset-cycle'),
-      manual: true,
-    },
-  ];
+    });
+  }
+  const cleanupKRW = bucketMap.get('cleanup')!.krw;
+  const gap2xPct = nasdaq2xPct - regime.target2xPct;
+  if (cleanupKRW < 1_000_000 && Math.abs(gap2xPct) >= 5 && regime.id === 'base') {
+    const diffKRW = Math.abs(current2xKRW - target2xKRW);
+    pushItem({
+      id: `ratio-2x-drift:${year}-${String(month).padStart(2, '0')}`,
+      urgency: 'now',
+      category: 'ratio',
+      badge: gap2xPct > 0 ? '2배 초과' : '2배 부족',
+      title: `나스닥 2배 비중 ${nasdaq2xPct.toFixed(1)}% (목표 ${regime.target2xPct}% 대비 ${gap2xPct > 0 ? '+' : ''}${gap2xPct.toFixed(1)}%p)`,
+      detail:
+        gap2xPct > 0
+          ? `배당금·신규입금은 SCHD로, 또는 ISA 내부에서 나스닥 2배 일부를 1배로 축소 검토 (${fmtMan(diffKRW)})`
+          : `정기입금(ISA 2,000만) 및 배당금을 나스닥 2배에 우선 투입 (${fmtMan(diffKRW)})`,
+      amountKRW: diffKRW,
+      autoDone: false,
+    });
+  }
+
+  // 4) 연간 정기입금 체크 (입금내역 시트 자동 연동 · 연도별 자동 리셋)
+  for (const d of depositTracks) {
+    if (d.annualGoalKRW <= 0) continue;
+    const autoDone = d.remainingKRW < 100_000;
+    const expectedYtd = d.id === 'pension1' ? (d.annualGoalKRW * month) / 12 : d.annualGoalKRW;
+    const behind = d.id === 'pension1' ? d.yearDepositedKRW + 100_000 < expectedYtd : month <= 3 || month >= 11;
+    pushItem({
+      id: `deposit:${d.id}:${year}`,
+      urgency: behind ? 'now' : 'scheduled',
+      category: 'deposit',
+      badge: autoDone ? '입금 완료' : `${year} 정기입금`,
+      title: autoDone ? `${year}년 ${d.label} 정기입금 완료` : `${year}년 ${d.label} 정기입금 (잔여 ${fmtMan(d.remainingKRW)})`,
+      detail: autoDone
+        ? `누적 ${fmtMan(d.yearDepositedKRW)} / 목표 ${fmtMan(d.annualGoalKRW)} · ${d.ruleNote}`
+        : `현재 ${fmtMan(d.yearDepositedKRW)} / 목표 ${fmtMan(d.annualGoalKRW)} · ${d.ruleNote}`,
+      amountKRW: autoDone ? undefined : d.remainingKRW,
+      autoDone,
+    });
+  }
+
+  // 5) 연도 · 월 · ISA 누적한도 기반 세제/만기 체크
+  const taxUsedThisYear = year <= config.taxFreeUsedYear;
+  if (taxUsedThisYear) {
+    pushItem({
+      id: `tax-free:${year}`,
+      urgency: 'done',
+      category: 'tax',
+      badge: '공제 소진',
+      title: `${year}년 해외주식 양도세 250만 공제 소진 완료`,
+      detail: `추가 차익 실현은 ${year + 1}년 1월 이후로 이월해 다음 연도 비과세 공제를 활용하세요.`,
+      autoDone: true,
+    });
+  } else {
+    const yearEnd = month >= 11;
+    pushItem({
+      id: `tax-free:${year}`,
+      urgency: yearEnd ? 'now' : 'scheduled',
+      category: 'tax',
+      badge: yearEnd ? '연말 절세' : `${year}.12 예정`,
+      title: `${year}년 해외주식 양도세 250만 공제 리밸런싱`,
+      detail: '종합계좌 실현차익 250만 원(세금 0원) 한도 내 초과 비중 정리 · 취득단가 리셋 (12월 말 결제일 전 체결)',
+      amountKRW: config.annualTaxFreeGain,
+      autoDone: false,
+    });
+  }
+
+  const isaMaturityYear = config.isaStartYear + 3;
+  const isaCapReached = isaCum >= config.isaCumulativeCap;
+  const isaMatured = year > isaMaturityYear || (year === isaMaturityYear && month >= 3);
+  pushItem({
+    id: `isa-reset:${isaMaturityYear}`,
+    urgency: isaCapReached ? 'now' : 'scheduled',
+    category: 'tax',
+    badge: isaCapReached ? '한도 1억 도달' : isaMatured ? '만기 도래' : `${isaMaturityYear}.03 이후`,
+    title: `ISA 3년 만기 한도 리셋 (누적 ${fmtMan(isaCum)} / ${fmtMan(config.isaCumulativeCap)})`,
+    detail: '만기 해지 → 연금저축 3,000만 이체(추가 세액공제 300만) → 새 ISA 재개설(1억 한도 리셋)',
+    autoDone: false,
+  });
+
+  // 정렬: 지금 실행 → 예정/대기 → 완료됨
+  const urgRank: Record<ChecklistUrgency, number> = { now: 0, scheduled: 1, done: 2 };
+  const catRank: Record<ChecklistCategory, number> = { mdd: 0, account: 1, ratio: 2, deposit: 3, tax: 4 };
+  checklist.sort((a, b) => urgRank[a.urgency] - urgRank[b.urgency] || catRank[a.category] - catRank[b.category]);
 
   return {
     totalKRW,
@@ -922,9 +1049,9 @@ export function evaluateStrategy(params: {
     regime,
     buckets,
     accountPlans,
-    priorities,
+    checklist,
     deposits: depositTracks,
-    milestones,
     year,
+    month,
   };
 }

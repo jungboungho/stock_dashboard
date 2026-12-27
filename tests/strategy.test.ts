@@ -156,5 +156,26 @@ describe('계좌별 실행 액션 및 정기입금 평가 (evaluateStrategy)', (
     const isaDep = ev.deposits.find((d) => d.id === 'isa')!;
     expect(isaDep.yearDepositedKRW).toBe(20_000_000);
     expect(isaDep.cumulativeKRW).toBe(60_000_000);
+
+    // 2026년: ISA·연금1은 즉시 실행, 종합 TSLA·TLT는 2027.01 예정, 2026년 정기입금·IRP는 자동 완료
+    expect(ev.checklist.find((c) => c.id === 'account-isa-switch')).toMatchObject({ urgency: 'now', done: false });
+    expect(ev.checklist.find((c) => c.id === 'account-pen1-switch')).toMatchObject({ urgency: 'now', done: false });
+    expect(ev.checklist.find((c) => c.id === 'account-gen-qld')).toMatchObject({ urgency: 'scheduled', done: false });
+    expect(ev.checklist.find((c) => c.id === 'account-irp-safety')).toMatchObject({ autoDone: true, done: true });
+    expect(ev.checklist.find((c) => c.id === 'deposit:isa:2026')).toMatchObject({ autoDone: true, done: true });
+
+    // 2027년 1월 + MDD -10% 도달 시: 종합 QLD 전환 + 2027년 정기입금 + MDD -10% 확대가 모두 '지금 실행'으로 자동 승격
+    const ev2027 = evaluateStrategy({
+      positions,
+      cashByAccount: { ISA: 15_854, 연금1: 5_203, 종합: 78_249 },
+      accountNames: { ISA: 'ISA', 연금1: '연금1', IRP: 'IRP', 연금2: '연금2', 종합: '종합' },
+      deposits,
+      asOf: '2027-01-05',
+      config: defaultStrategyConfig(),
+      liveNdxPrice: 24_900, // 27,722.75 대비 -10.18%
+    });
+    expect(ev2027.checklist.find((c) => c.id === 'account-gen-qld')).toMatchObject({ urgency: 'now', done: false });
+    expect(ev2027.checklist.find((c) => c.id === 'deposit:isa:2027')).toMatchObject({ urgency: 'now', done: false });
+    expect(ev2027.checklist.find((c) => c.id.startsWith('mdd:') && c.id.endsWith(':mdd10'))).toMatchObject({ urgency: 'now', done: false });
   });
 });

@@ -2068,10 +2068,82 @@ th.drop-target {
 .st-sec-head h3 {
   margin: 0;
 }
-.st-priorities {
+.st-priorities,
+.st-checklist {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.st-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.st-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: var(--surface-2);
+  border-left: 3.5px solid var(--border);
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+.st-check.now {
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+}
+.st-check.scheduled {
+  border-left-color: #d97706;
+  background: var(--warn-bg);
+}
+.st-check.done {
+  opacity: 0.72;
+  border-left-color: var(--ok-ink);
+  background: var(--surface-2);
+}
+.st-check input {
+  margin-top: 3px;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.st-check-body {
+  flex: 1;
+  min-width: 0;
+}
+.st-check-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 13.5px;
+}
+.st-check.done .st-check-head strong {
+  text-decoration: line-through;
+}
+.st-done-details {
+  margin-top: 10px;
+}
+.st-done-details summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 4px 2px;
+  user-select: none;
+}
+.st-done-details .done-list {
+  margin-top: 8px;
+}
+.st-deps-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
 }
 .st-priority {
   padding: 12px 14px;
