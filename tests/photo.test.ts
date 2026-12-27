@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { applyPhoto, guessAccountByHoldings, guessAccountByTotal, isNhBalanceScreen, isShinhanBalanceScreen, matchAccountByNumber, matchHoldings, parseAccountScreen, photoTotal } from '../src/data/photo';
+import {
+  applyPhoto,
+  diffPhotoAccount,
+  extractAccountNumber,
+  guessAccountByHoldings,
+  guessAccountByTotal,
+  isNhBalanceScreen,
+  isShinhanBalanceScreen,
+  matchAccountByNumber,
+  matchHoldings,
+  parseAccountScreen,
+  photoAccountsFromText,
+  photoAccountsToText,
+  photoTotal,
+  replaceAccountNumberMapping,
+} from '../src/data/photo';
 import { emptyHoldings, type HoldingsState } from '../src/data/holdings';
 import { nhTableRects } from '../src/ui/photo';
 
@@ -381,5 +396,60 @@ describe("신한 SOL증권 '잔고' 카드 화면 읽기", () => {
       [619, 10_024_705, -619_000],
     ]);
     expect(photoTotal(r.rows, r.cashKRW, r.cashUSD, 1400)).toBe(31_600_270);
+  });
+});
+
+describe('사진 업데이트 계좌번호 교체 · 기존 계좌 대비 변경점(diff)', () => {
+  it('NH 및 타사 계좌번호 형식을 추출하고 날짜(YYYY-MM-DD)는 제외한다', () => {
+    expect(extractAccountNumber('2026-12-27 206-02-801564 [중개형 ISA]')).toBe('206-02-801564');
+    expect(extractAccountNumber('2028-04-01 미래에셋 123-456789-01')).toBe('123-456789-01');
+    expect(extractAccountNumber('한투 123-45-678901-01')).toBe('123-45-678901-01');
+    expect(extractAccountNumber('키움 1234-5678')).toBe('1234-5678');
+    expect(extractAccountNumber('기준일 2026-12-27 총자산 1,000,000원')).toBeNull();
+  });
+
+  it('같은 계좌에 새 계좌번호를 연결하면 구 계좌번호 매핑을 깔끔하게 교체하고 직렬화 왕복이 일치한다', () => {
+    const prev = { '206-01-111111': 'ISA', '206-02-801564': '연금2' };
+    const rep = replaceAccountNumberMapping(prev, 'ISA', '206-05-999999');
+    expect(rep.changed).toBe(true);
+    expect(rep.prevNumber).toBe('206-01-111111');
+    expect(rep.map).toEqual({ '206-02-801564': '연금2', '206-05-999999': 'ISA' });
+    expect(photoAccountsFromText(photoAccountsToText(rep.map))).toEqual(rep.map);
+  });
+
+  it('기존 계좌 대비 종목 추가 · 제외 · 수량 변경 · 현금 변동 · 총액 차이를 정확히 계산한다', () => {
+    const h: HoldingsState = {
+      ...emptyHoldings(),
+      rows: [
+        { account: 'ISA', code: '418660', name: 'TIGER 미국나스닥100레버리지(합성)', currency: 'KRW', quantity: 1000, avgPrice: 30_000, price: 32_000, costKRW: 30_000_000 },
+        { account: 'ISA', code: '441640', name: 'KODEX 미국배당커버드콜액티브', currency: 'KRW', quantity: 500, avgPrice: 12_000, price: 11_000, costKRW: 6_000_000 },
+        { account: 'ISA', code: '360750', name: 'TIGER 미국S&P500', currency: 'KRW', quantity: 100, avgPrice: 25_000, price: 25_000, costKRW: 2_500_000 },
+      ],
+      cash: [{ account: 'ISA', currency: 'KRW', amount: 50_000 }],
+    };
+
+    const diff = diffPhotoAccount(
+      h,
+      'ISA',
+      [
+        { name: 'TIGER 미국나스닥100레버리지(합성)', ocrName: '', code: '418660', currency: 'KRW', quantity: 1200, value: 39_600_000, pnl: 3_000_000, matched: 'name' },
+        { name: 'TIGER 미국S&P500', ocrName: '', code: '360750', currency: 'KRW', quantity: 100, value: 2_600_000, pnl: 100_000, matched: 'name' },
+        { name: 'TIGER 미국배당다우존스', ocrName: '', code: '458730', currency: 'KRW', quantity: 300, value: 4_500_000, pnl: 0, matched: 'list' },
+      ],
+      15_000,
+      null,
+      1400,
+    );
+
+    expect(diff.hasStructuralChanges).toBe(true);
+    expect(diff.added).toEqual([{ name: 'TIGER 미국배당다우존스', code: '458730', qty: 300, valueKRW: 4_500_000 }]);
+    expect(diff.removed).toEqual([{ name: 'KODEX 미국배당커버드콜액티브', code: '441640', prevQty: 500, prevValueKRW: 5_500_000 }]);
+    expect(diff.qtyChanged).toHaveLength(1);
+    expect(diff.qtyChanged[0]).toMatchObject({ code: '418660', prevQty: 1000, nextQty: 1200, deltaQty: 200 });
+    expect(diff.unchangedCount).toBe(1);
+    expect(diff.cashKRW).toEqual({ prev: 50_000, next: 15_000, delta: -35_000 });
+    expect(diff.prevTotalKRW).toBe(40_050_000);
+    expect(diff.nextTotalKRW).toBe(46_715_000);
+    expect(diff.deltaTotalKRW).toBe(6_665_000);
   });
 });

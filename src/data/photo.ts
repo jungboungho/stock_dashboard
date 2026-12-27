@@ -117,10 +117,64 @@ function detectAccount(lines: string[], accounts: string[], accountText?: string
   return { account: null, hint: null };
 }
 
-/** 화면 텍스트에서 증권 계좌번호(예: 206-02-801564)를 추출한다 */
+/** 화면 텍스트에서 증권 계좌번호(NH 3-2-6, 타사 3-2-6-2 · 3-6-2 · 3-3-6 · 4-4 등)를 추출한다. 날짜(YYYY-MM-DD)는 제외 */
 export function extractAccountNumber(text: string): string | null {
-  const m = /\b(\d{3}-\d{2}-\d{6})\b/.exec(text);
-  return m ? m[1] : null;
+  const re = /\b(\d{3}-\d{2}-\d{6}(?:-\d{2})?|\d{3}-\d{6}-\d{2}|\d{3}-\d{3}-\d{6}|\d{4}-\d{4})\b/g;
+  for (const m of text.matchAll(re)) {
+    const val = m[1];
+    if (/^(?:19|20)\d\d-(?:0[1-9]|1[0-2])-\d{2}$/.test(val)) continue;
+    return val;
+  }
+  return null;
+}
+
+export const PHOTO_ACCOUNTS_SETTING = '사진 계좌번호 매핑';
+export const PHOTO_ACCOUNTS_SETTING_NOTE = '사진 업데이트에서 학습한 계좌번호 → 계좌 이름 매핑 (대시보드가 관리)';
+
+/** 특정 계좌에 새 계좌번호를 연결할 때, 같은 계좌에 묶여 있던 기존(구) 계좌번호 매핑을 교체한다 */
+export function replaceAccountNumberMapping(
+  map: Record<string, string>,
+  account: string,
+  accountNumber: string,
+): { map: Record<string, string>; prevNumber: string | null; changed: boolean } {
+  const cleanNum = accountNumber.trim();
+  if (!cleanNum || !account.trim()) return { map, prevNumber: null, changed: false };
+  const prevEntry = Object.entries(map).find(([num, name]) => name === account && num !== cleanNum);
+  const prevNumber = prevEntry?.[0] ?? null;
+  if (map[cleanNum] === account && !prevEntry) {
+    return { map, prevNumber: null, changed: false };
+  }
+  const next: Record<string, string> = {};
+  for (const [num, name] of Object.entries(map)) {
+    if (name === account && num !== cleanNum) continue;
+    next[num] = name;
+  }
+  next[cleanNum] = account;
+  return { map: next, prevNumber, changed: true };
+}
+
+/** 기억된 매핑에서 특정 계좌의 현재 계좌번호를 찾는다 */
+export function findAccountNumberFor(map: Record<string, string>, account: string): string | null {
+  const hit = Object.entries(map).find(([, name]) => name === account);
+  return hit ? hit[0] : null;
+}
+
+export function photoAccountsToText(map: Record<string, string>): string {
+  return JSON.stringify(map);
+}
+
+export function photoAccountsFromText(text: string): Record<string, string> | null {
+  try {
+    const raw = JSON.parse(text);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof k === 'string' && typeof v === 'string' && k.trim() && v.trim()) out[k.trim()] = v.trim();
+    }
+    return out;
+  } catch {
+    return null;
+  }
 }
 
 const isGoldAccount = (name: string) => /금계좌|금현물|^금$/.test(name.trim());
@@ -827,6 +881,139 @@ export function applyPhoto(h: HoldingsState, account: string, rows: PhotoRow[], 
 /** 확인 화면용: 읽은 합계와 화면 총액 비교 */
 export function photoTotal(rows: PhotoRow[], cashKRW: number | null, cashUSD: number | null, usdKrw: number): number {
   return rows.reduce((s, r) => s + (r.value ?? 0), 0) + (cashKRW ?? 0) + (cashUSD ?? 0) * usdKrw;
+}
+
+export interface PhotoDiffAdded {
+  name: string;
+  code: string;
+  qty: number;
+  valueKRW: number;
+}
+export interface PhotoDiffRemoved {
+  name: string;
+  code: string;
+  prevQty: number;
+  prevValueKRW: number;
+}
+export interface PhotoDiffQtyChanged {
+  name: string;
+  code: string;
+  prevQty: number;
+  nextQty: number;
+  deltaQty: number;
+  prevValueKRW: number;
+  nextValueKRW: number;
+}
+export interface PhotoAccountDiff {
+  added: PhotoDiffAdded[];
+  removed: PhotoDiffRemoved[];
+  qtyChanged: PhotoDiffQtyChanged[];
+  unchangedCount: number;
+  cashKRW: { prev: number; next: number; delta: number };
+  cashUSD: { prev: number; next: number; delta: number };
+  prevTotalKRW: number;
+  nextTotalKRW: number;
+  deltaTotalKRW: number;
+  hasStructuralChanges: boolean;
+}
+
+/** 사진 적용 전, 기존 계좌 잔고 대비 종목 추가·제외·수량 변경·현금 변동을 계산한다 */
+export function diffPhotoAccount(
+  h: HoldingsState,
+  account: string,
+  nextRows: PhotoRow[],
+  nextCashKRW: number | null,
+  nextCashUSD: number | null,
+  usdKrw: number,
+): PhotoAccountDiff {
+  const prevRows = h.rows.filter((r) => r.account === account);
+  const validNext = nextRows.filter((r) => r.name.trim() && (r.quantity ?? 0) > 0 && (r.value ?? 0) > 0);
+
+  const usedPrev = new Set<HoldingRow>();
+  const findPrev = (nr: PhotoRow): HoldingRow | undefined => {
+    const key = holdingKey({ code: nr.code, name: nr.name });
+    let hit = prevRows.find((p) => !usedPrev.has(p) && holdingKey(p) === key);
+    if (!hit && nr.code.trim()) {
+      const c = nr.code.trim().toUpperCase();
+      hit = prevRows.find((p) => !usedPrev.has(p) && p.code.trim().toUpperCase() === c);
+    }
+    if (!hit) {
+      const n = norm(nr.name);
+      hit = prevRows.find((p) => !usedPrev.has(p) && norm(p.name) === n);
+    }
+    if (hit) usedPrev.add(hit);
+    return hit;
+  };
+
+  const added: PhotoDiffAdded[] = [];
+  const qtyChanged: PhotoDiffQtyChanged[] = [];
+  let unchangedCount = 0;
+
+  for (const nr of validNext) {
+    const qty = nr.quantity!;
+    const valueKRW = Math.round(nr.value!);
+    const prev = findPrev(nr);
+    if (!prev) {
+      added.push({ name: nr.name.trim(), code: nr.code.trim().toUpperCase(), qty, valueKRW });
+      continue;
+    }
+    const prevValueKRW = Math.round(rowValueKRW(prev, usdKrw));
+    const deltaQty = Math.round((qty - prev.quantity) * 10000) / 10000;
+    if (Math.abs(deltaQty) > 1e-4) {
+      qtyChanged.push({
+        name: nr.name.trim() || prev.name,
+        code: (nr.code.trim() || prev.code).toUpperCase(),
+        prevQty: prev.quantity,
+        nextQty: qty,
+        deltaQty,
+        prevValueKRW,
+        nextValueKRW: valueKRW,
+      });
+    } else {
+      unchangedCount += 1;
+    }
+  }
+
+  const removed: PhotoDiffRemoved[] = prevRows
+    .filter((p) => !usedPrev.has(p))
+    .map((p) => ({
+      name: p.name,
+      code: p.code,
+      prevQty: p.quantity,
+      prevValueKRW: Math.round(rowValueKRW(p, usdKrw)),
+    }));
+
+  const prevCashKRW = Math.round(h.cash.filter((c) => c.account === account && c.currency === 'KRW').reduce((s, c) => s + c.amount, 0));
+  const prevCashUSD = Math.round(h.cash.filter((c) => c.account === account && c.currency === 'USD').reduce((s, c) => s + c.amount, 0) * 100) / 100;
+  const curCashKRW = Math.round(nextCashKRW ?? 0);
+  const curCashUSD = Math.round((nextCashUSD ?? 0) * 100) / 100;
+
+  const prevTotalKRW = Math.round(
+    prevRows.reduce((s, p) => s + rowValueKRW(p, usdKrw), 0) + prevCashKRW + prevCashUSD * usdKrw,
+  );
+  const nextTotalKRW = Math.round(photoTotal(validNext, curCashKRW, curCashUSD, usdKrw));
+  const cashKRWDelta = curCashKRW - prevCashKRW;
+  const cashUSDDelta = Math.round((curCashUSD - prevCashUSD) * 100) / 100;
+
+  const hasStructuralChanges =
+    added.length > 0 ||
+    removed.length > 0 ||
+    qtyChanged.length > 0 ||
+    Math.abs(cashKRWDelta) >= 1000 ||
+    Math.abs(cashUSDDelta) >= 0.01;
+
+  return {
+    added,
+    removed,
+    qtyChanged,
+    unchangedCount,
+    cashKRW: { prev: prevCashKRW, next: curCashKRW, delta: cashKRWDelta },
+    cashUSD: { prev: prevCashUSD, next: curCashUSD, delta: cashUSDDelta },
+    prevTotalKRW,
+    nextTotalKRW,
+    deltaTotalKRW: nextTotalKRW - prevTotalKRW,
+    hasStructuralChanges,
+  };
 }
 
 export { rowValueKRW };

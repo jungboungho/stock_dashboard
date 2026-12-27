@@ -50,6 +50,8 @@ export interface StrategyConfig {
   isaStartYear: number;
   /** ISA 만기 리셋 기준일 (YYYY-MM-DD, 같은 해 재개설 시 해지 출금 이후 납입분만 누적 한도에 집계) */
   isaStartDate?: string;
+  /** 현재 활성 ISA 계좌번호 (만기 재개설로 새 번호가 감지되면 자동 리셋에 활용) */
+  isaAccountNumber?: string;
   /** ISA 누적 납입 한도 (원, 기본 1억) */
   isaCumulativeCap: number;
   /** 해외주식 양도소득세 연간 기본공제 (원, 기본 250만) */
@@ -152,6 +154,7 @@ export function normalizeStrategyConfig(raw: unknown): StrategyConfig {
     },
     isaStartYear: Math.round(numOr(r.isaStartYear, d.isaStartYear, 2016, 2100)),
     ...(typeof r.isaStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.isaStartDate) ? { isaStartDate: r.isaStartDate } : {}),
+    ...(typeof r.isaAccountNumber === 'string' && r.isaAccountNumber.trim() ? { isaAccountNumber: r.isaAccountNumber.trim() } : {}),
     isaCumulativeCap: numOr(r.isaCumulativeCap, d.isaCumulativeCap, 1_000_000, 1e10),
     annualTaxFreeGain: numOr(r.annualTaxFreeGain, d.annualTaxFreeGain, 0, 1e9),
     taxFreeUsedYear: Math.round(numOr(r.taxFreeUsedYear, d.taxFreeUsedYear, 2020, 2100)),
@@ -466,7 +469,7 @@ const BUCKET_META: Record<StrategyBucketId, string> = {
   cash: '현금 (대기)',
 };
 
-function normalizeAccountRole(name: string): 'isa' | 'pension1' | 'irp' | 'pension2' | 'general' | 'other' {
+export function normalizeAccountRole(name: string): 'isa' | 'pension1' | 'irp' | 'pension2' | 'general' | 'other' {
   const n = name.replace(/\s+/g, '').toLowerCase();
   if (n.includes('isa')) return 'isa';
   if (n.includes('irp')) return 'irp';
@@ -1179,7 +1182,8 @@ export function evaluateStrategy(params: {
     category: 'tax',
     badge: isaCapReached && isaMatured ? '한도 1억 도달' : isaMatured ? '만기 도래' : `${isaMaturityYear}.03 이후`,
     title: `ISA 3년 만기 한도 리셋 (누적 ${fmtMan(isaCum)} / ${fmtMan(config.isaCumulativeCap)})`,
-    detail: '만기 해지 → 연금저축 3,000만 이체(추가 세액공제 300만) → 새 ISA 재개설 (체크 시 다음 3년·1억 사이클 자동 시작)',
+    detail:
+      '만기 해지 → 60일 이내 연금 3,000만 이체(연금1 정기입금 624만과 별도) → 새 ISA 재개설(계좌번호 변경) → 사진 업데이트 1회 확인·도미노 구 계좌 숨김·입금내역 출금/신규입금 기록 (출금 또는 새 ISA 계좌번호 감지 시 자동 리셋)',
     autoDone: false,
     resetIsaCycleOnCheck: true,
   });
@@ -1277,4 +1281,53 @@ export function reconcileStrategyState(
 
   if (!changed) return { config: cfg, changed: false };
   return { config: normalizeStrategyConfig({ ...next, doneMilestones: [...doneSet] }), changed: true };
+}
+
+/**
+ * 사진 업데이트로 ISA 계좌번호가 인식/적용되었을 때 처리한다.
+ *  - 처음 인식된 번호는 `isaAccountNumber`에 기록만 한다.
+ *  - 만기 도래(isaStartYear + 3 이상) 상태에서 기존 ISA 계좌번호와 다른 새 번호가 적용되면
+ *    `isa-reset:{isaStartYear}`를 자동 완료하고 새 3년·1억 사이클로 자동 전진한다.
+ */
+export function applyIsaAccountNumber(
+  cfg: StrategyConfig,
+  newAccountNumber: string,
+  asOf: string,
+  prevKnownIsaNumber?: string | null,
+): { config: StrategyConfig; changed: boolean; isaResetTriggered: boolean; prevNumber: string | null } {
+  const cleanNew = newAccountNumber.trim();
+  if (!cleanNew) return { config: cfg, changed: false, isaResetTriggered: false, prevNumber: null };
+
+  const prevNumber = (cfg.isaAccountNumber ?? prevKnownIsaNumber ?? '').trim() || null;
+  const date = /^\d{4}-\d{2}-\d{2}/.test(asOf) ? asOf.slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const year = Number(date.slice(0, 4));
+  const matured = Number.isFinite(year) && year >= cfg.isaStartYear + 3;
+
+  if (prevNumber && prevNumber !== cleanNew && matured) {
+    const doneSet = new Set(cfg.doneMilestones);
+    doneSet.add(`isa-reset:${cfg.isaStartYear}`);
+    return {
+      config: normalizeStrategyConfig({
+        ...cfg,
+        isaStartYear: year,
+        isaStartDate: date,
+        isaAccountNumber: cleanNew,
+        doneMilestones: [...doneSet],
+      }),
+      changed: true,
+      isaResetTriggered: true,
+      prevNumber,
+    };
+  }
+
+  if (cfg.isaAccountNumber === cleanNew) {
+    return { config: cfg, changed: false, isaResetTriggered: false, prevNumber };
+  }
+
+  return {
+    config: normalizeStrategyConfig({ ...cfg, isaAccountNumber: cleanNew }),
+    changed: true,
+    isaResetTriggered: false,
+    prevNumber,
+  };
 }

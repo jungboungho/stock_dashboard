@@ -38,8 +38,10 @@ import {
 } from './domain/groups';
 import { yearlyReturns } from './domain/yearly';
 import {
+  applyIsaAccountNumber,
   evaluateStrategy,
   loadStrategyConfig,
+  normalizeAccountRole,
   reconcileStrategyState,
   saveStrategyConfig,
   STRATEGY_SETTING,
@@ -106,7 +108,19 @@ import {
   type ColumnPrefs,
   type HoldColumn,
 } from './ui/columns';
-import { applyPhoto, guessAccountByHoldings, guessAccountByTotal, matchAccountByNumber, matchHoldings, parseAccountScreen } from './data/photo';
+import {
+  applyPhoto,
+  guessAccountByHoldings,
+  guessAccountByTotal,
+  matchAccountByNumber,
+  matchHoldings,
+  parseAccountScreen,
+  PHOTO_ACCOUNTS_SETTING,
+  PHOTO_ACCOUNTS_SETTING_NOTE,
+  photoAccountsFromText,
+  photoAccountsToText,
+  replaceAccountNumberMapping,
+} from './data/photo';
 import { fillFromInstruments, listInfo, loadInstrumentList, loadInstruments, refreshInstruments, searchInstruments, type Instrument } from './data/instruments';
 import { applyLedger, resolveCode } from './data/dividends';
 
@@ -268,6 +282,15 @@ function importExcel(bytes: Uint8Array, fileName: string, handle: FileHandle | n
     strategyCfg = strat;
     saveStrategyConfig(strat);
     syncNote += ' 전략 설정도 엑셀에서 가져왔습니다.';
+  }
+  const photoMapText = settingValue(wb, PHOTO_ACCOUNTS_SETTING);
+  const excelPhotoMap = photoMapText ? photoAccountsFromText(photoMapText) : null;
+  if (excelPhotoMap && Object.keys(excelPhotoMap).length) {
+    let merged = loadPhotoAccountMap();
+    for (const [num, acct] of Object.entries(excelPhotoMap)) {
+      merged = replaceAccountNumberMapping(merged, acct, num).map;
+    }
+    savePhotoAccountMap(merged);
   }
   excelBook = book;
   excelBytes = bytes;
@@ -2193,11 +2216,16 @@ async function exportExcel() {
     const fromMonth = book.dailyLog[0]?.date.slice(0, 7);
     const links = target && fromMonth ? summaryLinkCells(book, target, monthly, fromMonth) : [];
     // '설정' 시트: 동기화로 확인한 NH 계좌 중 아직 없는 줄만 덧붙임 (새 계좌는 B열 비움)
-    // 보유 종목 컬럼 · 전략 설정도 '설정' 시트에 (다른 기기에서 ① 엑셀 불러오기로 맞춤)
-    const settingsSheet = settingsWithNhAccounts(wb, book.nhAccounts ?? [], [
+    // 보유 종목 컬럼 · 전략 설정 · 사진 계좌번호 매핑도 '설정' 시트에 (다른 기기에서 ① 엑셀 불러오기로 맞춤)
+    const photoMap = loadPhotoAccountMap();
+    const extraSettings = [
       { label: COLUMNS_SETTING, value: prefsToText(holdCols), note: COLUMNS_SETTING_NOTE },
       { label: STRATEGY_SETTING, value: strategyToText(strategyCfg), note: STRATEGY_SETTING_NOTE },
-    ]);
+      ...(Object.keys(photoMap).length
+        ? [{ label: PHOTO_ACCOUNTS_SETTING, value: photoAccountsToText(photoMap), note: PHOTO_ACCOUNTS_SETTING_NOTE }]
+        : []),
+    ];
+    const settingsSheet = settingsWithNhAccounts(wb, book.nhAccounts ?? [], extraSettings);
     if (settingsSheet) sheets.push(settingsSheet);
     const out = upsertSheets(bytes, sheets, target && links.length ? { sheet: target.sheet, updates: links } : undefined);
     parseStockBook(readWorkbook(out), book.fileName); // 다시 읽히는지 확인
@@ -2375,26 +2403,55 @@ async function updateFromPhotos(files: File[]) {
       const m = matchHoldings(r, book.holdings);
       return { ...m, rows: fillFromInstruments(m.rows, list) };
     });
-    showNote(`사진 ${files.length}장을 읽었습니다. 확인 화면에서 값을 확인하고 적용하세요.`);
-    openPhotoReview(results, accounts, usd, (applied) => {
-      let h = book.holdings;
-      const nextMap = { ...remembered };
-      let mapChanged = false;
-      for (const r of applied) {
-        h = applyPhoto(h, r.account, r.rows, r.cashKRW, r.cashUSD, usd);
-        // 화면에서 읽은 계좌번호가 있으면 다음 번에도 바로 같은 계좌로 잡히게 기억 (파일명은 쓰지 않음)
-        const src = r.sourceIndex !== undefined ? results[r.sourceIndex] : undefined;
-        if (src?.accountNumber) {
-          nextMap[src.accountNumber] = r.account;
-          mapChanged = true;
+    showNote(`사진 ${files.length}장을 읽었습니다. 확인 화면에서 변경점을 확인하고 적용하세요.`);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const refYear = Math.max(Number(todayIso.slice(0, 4)), Number((model?.asOf ?? '').slice(0, 4)) || 0);
+    openPhotoReview(
+      results,
+      accounts,
+      usd,
+      (applied) => {
+        let h = book.holdings;
+        let nextMap = { ...remembered };
+        let mapChanged = false;
+        let isaResetNotice = '';
+        for (const r of applied) {
+          h = applyPhoto(h, r.account, r.rows, r.cashKRW, r.cashUSD, usd);
+          // 화면에서 읽은 계좌번호가 있으면 기존 같은 계좌의 구 번호를 교체하고 기억 (파일명은 쓰지 않음)
+          const src = r.sourceIndex !== undefined ? results[r.sourceIndex] : undefined;
+          if (src?.accountNumber) {
+            const rep = replaceAccountNumberMapping(nextMap, r.account, src.accountNumber);
+            if (rep.changed) {
+              nextMap = rep.map;
+              mapChanged = true;
+            }
+            if (normalizeAccountRole(r.account) === 'isa') {
+              const isaRes = applyIsaAccountNumber(strategyCfg, src.accountNumber, todayIso, rep.prevNumber);
+              if (isaRes.changed) {
+                strategyCfg = isaRes.config;
+                saveStrategyConfig(strategyCfg);
+                if (isaRes.isaResetTriggered) {
+                  isaResetNotice = ` 새 ISA 계좌번호(${src.accountNumber})가 감지되어 ISA 만기 리셋(${strategyCfg.isaStartYear}년 새 사이클)을 자동 반영했습니다.`;
+                }
+              }
+            }
+          }
         }
-      }
-      if (mapChanged) savePhotoAccountMap(nextMap);
-      holdingsChanged(h);
-      holdAccount = applied.length === 1 ? applied[0].account : 'ALL';
-      renderHoldings();
-      showNote(`${applied.map((r) => r.account).join(', ')} 계좌를 사진 값으로 바꿨습니다. "② 최신 정보 가져오기"로 현재가를 맞추고 "③ 엑셀 업데이트"로 저장하세요.`);
-    });
+        if (mapChanged) savePhotoAccountMap(nextMap);
+        holdingsChanged(h);
+        holdAccount = applied.length === 1 ? applied[0].account : 'ALL';
+        renderHoldings();
+        showNote(
+          `${applied.map((r) => r.account).join(', ')} 계좌를 사진 값으로 바꿨습니다.${isaResetNotice} "② 최신 정보 가져오기"로 현재가를 맞추고 "③ 엑셀 업데이트"로 저장하세요.`,
+        );
+      },
+      {
+        holdings: book.holdings,
+        rememberedAccounts: remembered,
+        isaAccountNumber: strategyCfg.isaAccountNumber,
+        isaResetReady: refYear >= strategyCfg.isaStartYear + 3,
+      },
+    );
   } catch (ex) {
     showNote(`사진을 읽지 못했습니다: ${ex instanceof Error ? ex.message : String(ex)}`, true);
   }

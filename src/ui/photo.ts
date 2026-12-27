@@ -1,5 +1,7 @@
+import type { HoldingsState } from '../data/holdings';
 import type { OcrPage, PhotoResult, PhotoRow } from '../data/photo';
-import { isNhBalanceScreen, photoTotal } from '../data/photo';
+import { diffPhotoAccount, findAccountNumberFor, isNhBalanceScreen, photoTotal } from '../data/photo';
+import { normalizeAccountRole } from '../domain/strategy';
 import { escapeHtml } from '../format';
 
 // ─────────────────────────────────────────────────────────────
@@ -153,6 +155,12 @@ export async function recognizeImages(files: File[], onProgress: (msg: string) =
 
 const won = (n: number | null) => (n === null ? '' : String(Math.round(n)));
 const fmt = (n: number) => `${Math.round(n).toLocaleString('ko-KR')}원`;
+const fmtSigned = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(Math.round(n)).toLocaleString('ko-KR')}원`;
+const fmtQty = (n: number) => `${Number(n.toFixed(4)).toLocaleString('ko-KR')}주`;
+const fmtSignedQty = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Number(Math.abs(n).toFixed(4)).toLocaleString('ko-KR')}주`;
+const fmtUsd = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const fmtSignedUsd = (n: number) =>
+  `${n > 0 ? '+' : n < 0 ? '−' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export interface ReviewedAccount {
   account: string;
@@ -163,8 +171,118 @@ export interface ReviewedAccount {
   sourceIndex?: number;
 }
 
+export interface PhotoReviewContext {
+  holdings?: HoldingsState;
+  rememberedAccounts?: Record<string, string>;
+  isaAccountNumber?: string;
+  /** ISA 3년 만기 도래 여부 (새 ISA 계좌번호 감지 시 자동 리셋 안내용) */
+  isaResetReady?: boolean;
+}
+
+function renderAcctMetaHtml(res: PhotoResult, selectedAccount: string, ctx?: PhotoReviewContext): string {
+  const num = res.accountNumber?.trim();
+  if (!num) return '';
+  const isIsa = selectedAccount ? normalizeAccountRole(selectedAccount) === 'isa' : false;
+  const prevFromMap = selectedAccount && ctx?.rememberedAccounts ? findAccountNumberFor(ctx.rememberedAccounts, selectedAccount) : null;
+  const prevNum = isIsa ? (ctx?.isaAccountNumber ?? prevFromMap) : prevFromMap;
+  const isChanged = Boolean(selectedAccount && prevNum && prevNum !== num);
+  const autoReset = isChanged && isIsa && Boolean(ctx?.isaResetReady);
+  return `
+    <span class="chip">계좌번호 ${escapeHtml(num)}</span>
+    ${
+      isChanged
+        ? `<span class="chip warn">${
+            autoReset
+              ? `새 ISA 계좌번호 감지 (${escapeHtml(prevNum!)} → ${escapeHtml(num)}) · 적용 시 계좌번호 교체 & 만기 리셋 자동 반영`
+              : `새 계좌번호 감지 (${escapeHtml(prevNum!)} → ${escapeHtml(num)}) · 적용 시 매핑 자동 교체`
+          }</span>`
+        : ''
+    }
+  `;
+}
+
+function renderDiffHtml(
+  selectedAccount: string,
+  rows: PhotoRow[],
+  cashKRW: number | null,
+  cashUSD: number | null,
+  usdKrw: number,
+  ctx?: PhotoReviewContext,
+): string {
+  if (!ctx?.holdings) return '';
+  if (!selectedAccount) {
+    return `<div class="photo-diff empty"><span class="hint">적용할 계좌를 고르면 기존 잔고 대비 변경점이 표시됩니다.</span></div>`;
+  }
+  const d = diffPhotoAccount(ctx.holdings, selectedAccount, rows, cashKRW, cashUSD, usdKrw);
+  const pills: string[] = [];
+  if (d.added.length) pills.push(`<span class="photo-diff-pill add">+추가 ${d.added.length}</span>`);
+  if (d.qtyChanged.length) pills.push(`<span class="photo-diff-pill mod">수량변경 ${d.qtyChanged.length}</span>`);
+  if (d.removed.length) pills.push(`<span class="photo-diff-pill del">−제외 ${d.removed.length}</span>`);
+  const cashChanged = Math.abs(d.cashKRW.delta) >= 1000 || Math.abs(d.cashUSD.delta) >= 0.01;
+  if (cashChanged) pills.push(`<span class="photo-diff-pill cash">현금 변동</span>`);
+  if (!pills.length) pills.push(`<span class="photo-diff-pill same">구성 동일</span>`);
+
+  const items: string[] = [];
+  for (const a of d.added) {
+    items.push(
+      `<li class="add"><span class="tag">+추가</span><span class="nm">${escapeHtml(a.name)}${a.code ? ` <small>(${escapeHtml(a.code)})</small>` : ''}</span><span class="chg">${fmtQty(a.qty)} · ${fmt(a.valueKRW)}</span></li>`,
+    );
+  }
+  for (const m of d.qtyChanged) {
+    const cls = m.deltaQty > 0 ? 'up' : 'down';
+    items.push(
+      `<li class="mod"><span class="tag">수량</span><span class="nm">${escapeHtml(m.name)}${m.code ? ` <small>(${escapeHtml(m.code)})</small>` : ''}</span><span class="chg">${fmtQty(m.prevQty)} → <b>${fmtQty(m.nextQty)}</b> <b class="${cls}">(${fmtSignedQty(m.deltaQty)})</b></span></li>`,
+    );
+  }
+  for (const r of d.removed) {
+    items.push(
+      `<li class="del"><span class="tag">−제외</span><span class="nm">${escapeHtml(r.name)}${r.code ? ` <small>(${escapeHtml(r.code)})</small>` : ''}</span><span class="chg">${fmtQty(r.prevQty)} → 0주 <small>(기존 ${fmt(r.prevValueKRW)})</small></span></li>`,
+    );
+  }
+  if (Math.abs(d.cashKRW.delta) >= 1000) {
+    const cls = d.cashKRW.delta > 0 ? 'up' : 'down';
+    items.push(
+      `<li class="cash"><span class="tag">현금</span><span class="nm">원화 예수금</span><span class="chg">${fmt(d.cashKRW.prev)} → <b>${fmt(d.cashKRW.next)}</b> <b class="${cls}">(${fmtSigned(d.cashKRW.delta)})</b></span></li>`,
+    );
+  }
+  if (Math.abs(d.cashUSD.delta) >= 0.01) {
+    const cls = d.cashUSD.delta > 0 ? 'up' : 'down';
+    items.push(
+      `<li class="cash"><span class="tag">달러</span><span class="nm">외화 예수금</span><span class="chg">${fmtUsd(d.cashUSD.prev)} → <b>${fmtUsd(d.cashUSD.next)}</b> <b class="${cls}">(${fmtSignedUsd(d.cashUSD.delta)})</b></span></li>`,
+    );
+  }
+
+  const deltaCls = d.deltaTotalKRW > 0 ? 'up' : d.deltaTotalKRW < 0 ? 'down' : '';
+  const bodyHtml = items.length
+    ? `<ul class="photo-diff-list">${items.join('')}</ul>${
+        d.unchangedCount ? `<div class="photo-diff-foot">수량 변동 없음 ${d.unchangedCount}종목 (평가금·손익만 갱신)</div>` : ''
+      }`
+    : `<div class="photo-diff-foot">${
+        d.unchangedCount
+          ? `기존 보유 ${d.unchangedCount}종목과 수량·구성이 같습니다 (평가금·손익만 갱신)`
+          : '기존 보유 종목과 동일하게 빈 계좌입니다'
+      }</div>`;
+
+  return `<div class="photo-diff${d.hasStructuralChanges ? ' has-changes' : ''}">
+    <div class="photo-diff-head">
+      <div class="photo-diff-title">
+        <strong>기존 ${escapeHtml(selectedAccount)} 대비 변경점</strong>
+        ${pills.join('')}
+      </div>
+      <span class="photo-diff-total">${fmt(d.prevTotalKRW)} → <b>${fmt(d.nextTotalKRW)}</b> <b class="${deltaCls}">(${fmtSigned(d.deltaTotalKRW)})</b></span>
+    </div>
+    ${bodyHtml}
+  </div>`;
+}
+
 /** 읽은 결과를 표로 보여주고, 고친 값으로 onApply. 계좌를 고르지 않은 화면은 건너뛴다 */
-export function openPhotoReview(results: PhotoResult[], accounts: string[], usdKrw: number, onApply: (list: ReviewedAccount[]) => void): void {
+export function openPhotoReview(
+  results: PhotoResult[],
+  accounts: string[],
+  usdKrw: number,
+  onApply: (list: ReviewedAccount[]) => void,
+  ctx?: PhotoReviewContext,
+): void {
   let dlg = document.getElementById('photo-dialog') as HTMLDialogElement | null;
   if (!dlg) {
     dlg = document.createElement('dialog');
@@ -206,6 +324,8 @@ export function openPhotoReview(results: PhotoResult[], accounts: string[], usdK
         <span class="hint">화면 총액 ${res.total !== null ? fmt(res.total) : '못 읽음'} · 읽은 합계 <b class="sum">${fmt(sum)}</b>
           <span class="chip ${ok ? 'ok' : 'warn'} check">${ok ? '일치' : '확인 필요'}</span></span>
       </div>
+      <div class="photo-acct-meta">${renderAcctMetaHtml(res, res.account ?? '', ctx)}</div>
+      <div class="photo-diff-wrap">${renderDiffHtml(res.account ?? '', res.rows, res.cashKRW, res.cashUSD, usdKrw, ctx)}</div>
       <div class="table-wrap"><table class="data photo-table">
         <thead><tr><th class="left">종목</th><th class="left">코드</th><th>수량</th><th>평가금(원)</th><th>평가손익(원)</th><th></th><th></th></tr></thead>
         <tbody>${res.rows.map((r, ri) => rowHtml(r, si, ri)).join('')}</tbody>
@@ -268,17 +388,28 @@ export function openPhotoReview(results: PhotoResult[], accounts: string[], usdK
       const chip = sec.querySelector('.check')!;
       chip.textContent = ok ? '일치' : '확인 필요';
       chip.className = `chip ${ok ? 'ok' : 'warn'} check`;
+      const metaEl = sec.querySelector('.photo-acct-meta');
+      if (metaEl) metaEl.innerHTML = renderAcctMetaHtml(results[si], r.account, ctx);
+      const diffEl = sec.querySelector('.photo-diff-wrap');
+      if (diffEl) diffEl.innerHTML = renderDiffHtml(r.account, r.rows, r.cashKRW, r.cashUSD, usdKrw, ctx);
     } catch {
       /* 숫자 입력 중 */
     }
   };
   form.onchange = (e) => {
     const sel = e.target as HTMLSelectElement;
-    if (sel.name !== 'pick') return;
-    const tr = sel.closest('tr')!;
-    const opt = sel.selectedOptions[0];
-    tr.querySelector<HTMLInputElement>('input[name="name"]')!.value = opt.dataset.name ?? '';
-    tr.querySelector<HTMLInputElement>('input[name="code"]')!.value = opt.value;
+    const sec = sel.closest<HTMLElement>('section[data-s]');
+    if (sel.name === 'pick') {
+      const tr = sel.closest('tr')!;
+      const opt = sel.selectedOptions[0];
+      tr.querySelector<HTMLInputElement>('input[name="name"]')!.value = opt.dataset.name ?? '';
+      tr.querySelector<HTMLInputElement>('input[name="code"]')!.value = opt.value;
+      if (sec) refresh(Number(sec.dataset.s));
+      return;
+    }
+    if (sel.name === 'account' && sec) {
+      refresh(Number(sec.dataset.s));
+    }
   };
   form.oninput = (e) => {
     const sec = (e.target as HTMLElement).closest<HTMLElement>('section[data-s]');
@@ -297,6 +428,7 @@ export function openPhotoReview(results: PhotoResult[], accounts: string[], usdK
       const si = Number(add.dataset.add);
       const body = form.querySelector(`section[data-s="${si}"] tbody`)!;
       body.insertAdjacentHTML('beforeend', rowHtml({ name: '', code: '', currency: 'KRW', quantity: null, value: null, pnl: null, ocrName: '', matched: null }, si, -1));
+      refresh(si);
     }
   };
   dlg.querySelector<HTMLButtonElement>('button[value="cancel"]')!.onclick = () => dlg!.close();

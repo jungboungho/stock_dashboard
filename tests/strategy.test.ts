@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyIsaAccountNumber,
   classifyPosition,
   defaultStrategyConfig,
   evaluateRegime,
@@ -367,5 +368,31 @@ describe('계좌별 실행 액션 및 정기입금 평가 (evaluateStrategy)', (
     expect(evIsaAfter.deposits.find((d) => d.id === 'isa')?.cumulativeKRW).toBe(20_000_000);
     expect(evIsaAfter.checklist.find((c) => c.id === 'deposit:isa:2028')).toMatchObject({ autoDone: true, done: true });
     expect(evIsaAfter.checklist.find((c) => c.id === 'isa-reset:2028')).toBeTruthy();
+  });
+
+  it('사진 업데이트로 만기 도래 후 새 ISA 계좌번호가 감지되면 ISA 만기 리셋을 자동 반영한다', () => {
+    // 1) 최초 인식(2026년, 만기 전) → 계좌번호만 기록하고 리셋하지 않음
+    const init = applyIsaAccountNumber(defaultStrategyConfig(), '206-01-111111', '2026-12-27');
+    expect(init.changed).toBe(true);
+    expect(init.isaResetTriggered).toBe(false);
+    expect(init.config.isaAccountNumber).toBe('206-01-111111');
+    expect(init.config.isaStartYear).toBe(2024);
+
+    // 2) 만기 전(2026년) 번호 변경 → 리셋하지 않고 번호만 교체
+    const preMat = applyIsaAccountNumber(init.config, '206-01-222222', '2026-12-28');
+    expect(preMat.isaResetTriggered).toBe(false);
+    expect(preMat.config.isaAccountNumber).toBe('206-01-222222');
+    expect(preMat.config.isaStartYear).toBe(2024);
+
+    // 3) 만기 도래(2028년 >= 2024 + 3) 후 새 ISA 계좌번호 감지 → 자동 리셋 + 새 사이클 + 왕복 직렬화 일치
+    const matured = applyIsaAccountNumber(preMat.config, '206-05-999999', '2028-04-01');
+    expect(matured.changed).toBe(true);
+    expect(matured.isaResetTriggered).toBe(true);
+    expect(matured.prevNumber).toBe('206-01-222222');
+    expect(matured.config.isaAccountNumber).toBe('206-05-999999');
+    expect(matured.config.isaStartYear).toBe(2028);
+    expect(matured.config.isaStartDate).toBe('2028-04-01');
+    expect(matured.config.doneMilestones).toContain('isa-reset:2024');
+    expect(strategyFromText(strategyToText(matured.config))).toEqual(matured.config);
   });
 });
