@@ -68,6 +68,22 @@ export async function fetchQuotes(s: SyncSettings, quotes: { code: string; curre
   return request<QuotesResult>(s, '/quotes', { quotes, includeFx });
 }
 
+export interface IndexHighResult {
+  code: string;
+  asOf: string;
+  price: number | null;
+  high: number | null;
+  highDate: string | null;
+  closeHigh: number | null;
+  closeHighDate: string | null;
+  bars: number;
+}
+
+/** 지수 현재가 + NH 기간별 시세(최대 ~4년) 기반 역대 최고점 자동 조회 */
+export async function fetchIndexHigh(s: SyncSettings, code = 'IDX:COMP'): Promise<IndexHighResult> {
+  return request<IndexHighResult>(s, `/index-high?code=${encodeURIComponent(code)}`);
+}
+
 /** NH 계좌 잔고 + 나머지 계좌 종목의 현재가 */
 export async function fetchSync(s: SyncSettings, h: HoldingsState, apiAccounts: string[], extra: { code: string; currency: Currency }[] = []): Promise<SyncResult> {
   // 배당은 중계 서버가 자기 장부의 최신일 − 14일부터 다시 받아 장부 전체를 돌려준다

@@ -8,7 +8,7 @@ import { readWorkbook } from './data/excel/xlsx';
 import { upsertSheets } from './data/excel/write';
 import { buildExportSheets, groupsForExport, monthlyFromSheets, settingsWithNhAccounts, summaryLinkCells, upsertDaily } from './data/excel/export';
 import { accountTotals, allHoldingQuoteTargets, applyQuotes, applySync, holdingKey, isLiveMovable, removeHolding, setCash, upsertHolding, type HoldingRow, type HoldingsState } from './data/holdings';
-import { checkProxy, fetchQuotes, fetchSync, loadSyncSettings, normalizeUrl, saveSyncSettings } from './data/sync';
+import { checkProxy, fetchIndexHigh, fetchQuotes, fetchSync, loadSyncSettings, normalizeUrl, saveSyncSettings } from './data/sync';
 import type { DashboardData, Position } from './data/model';
 import { periodStats, rebasedReturns, summarizeDividends, type PeriodStats } from './domain/portfolio';
 import { lastYearRange, presetRange, previousRange, PRESETS, type DateRange, type Preset } from './domain/period';
@@ -45,6 +45,7 @@ import {
   STRATEGY_SETTING_NOTE,
   strategyFromText,
   strategyToText,
+  syncHighWatermark,
   type StrategyConfig,
 } from './domain/strategy';
 import { renderStrategyPane } from './ui/strategy';
@@ -1836,6 +1837,7 @@ async function executeLiveQuote(req: VisibleQuoteReq): Promise<boolean> {
     }
     if (req.scope === 'watchlist') {
       excelBook.watchlist = applyWatchQuotes(excelBook.watchlist, res);
+      if (res.prices['IDX:COMP'] > 0) recordCompPrice({ price: res.prices['IDX:COMP'], date: res.asOf.slice(0, 10) });
       liveDirtySave = true;
       flushLiveSave();
       const diff = computeTickDiff(prevSnap, captureLiveSnapshot());
@@ -2006,6 +2008,7 @@ async function runSyncOnce() {
     const prevSnap = captureLiveSnapshot();
     const res = await fetchSync(settings, book.holdings, book.holdings.syncedAccounts, watchQuoteTargets(book.watchlist));
     book.watchlist = applyWatchQuotes(book.watchlist, res);
+    if (res.prices['IDX:COMP'] > 0) recordCompPrice({ price: res.prices['IDX:COMP'], date: res.asOf.slice(0, 10) });
     const next = applySync(book.holdings, res);
     // NH 배당: 중계 서버 장부(그날 환율로 원화금액 고정) 그대로, 직접 적은 기록은 유지
     let newDividends = 0;
@@ -2489,7 +2492,17 @@ function dialogCash(account: string | null) {
   });
 }
 
-/** 전략 탭: 나스닥 종합(IDX:COMP) 실시간 지수 조회 (관심종목 값 우선, 중계 서버 연결 시 자동 최신화) */
+/** 나스닥 종합(IDX:COMP) 시세/기간 고점이 도착할 때마다 역대 최고점(ndxAth)을 자동 상향 갱신 */
+function recordCompPrice(observed: { price?: number | null; date?: string | null; periodHigh?: number | null; periodHighDate?: string | null }) {
+  if (observed.price && observed.price > 0) liveNdxPrice = observed.price;
+  const res = syncHighWatermark(strategyCfg, observed);
+  if (res.changed) {
+    strategyCfg = res.config;
+    saveStrategyConfig(strategyCfg);
+  }
+}
+
+/** 전략 탭: 나스닥 종합(IDX:COMP) 실시간 지수 + NH 기간(최대 1,000영업일) 역대 최고점 자동 조회 */
 function currentNdxPrice(): number | null {
   if (liveNdxPrice && liveNdxPrice > 0) return liveNdxPrice;
   const wl = excelBook?.watchlist ?? DUMMY_WATCHLIST;
@@ -2505,11 +2518,23 @@ async function fetchStrategyNdx() {
   fetchingNdx = true;
   renderStrategySection();
   try {
-    const res = await fetchQuotes(settings, [{ code: 'IDX:COMP', currency: 'USD' }], false);
-    const p = res.prices['IDX:COMP'];
-    if (p && p > 0) {
-      liveNdxPrice = p;
-      ndxFetchedAt = Date.now();
+    try {
+      const hi = await fetchIndexHigh(settings, 'IDX:COMP');
+      recordCompPrice({
+        price: hi.price,
+        date: hi.asOf.slice(0, 10),
+        periodHigh: hi.high,
+        periodHighDate: hi.highDate,
+      });
+      if (hi.price || hi.high) ndxFetchedAt = Date.now();
+    } catch {
+      // 구버전 Worker 폴백: 경량 /quotes 로 현재가만 조회해 신고점 갱신
+      const res = await fetchQuotes(settings, [{ code: 'IDX:COMP', currency: 'USD' }], false);
+      const p = res.prices['IDX:COMP'];
+      if (p && p > 0) {
+        recordCompPrice({ price: p, date: res.asOf.slice(0, 10) });
+        ndxFetchedAt = Date.now();
+      }
     }
   } catch {
     /* 오프라인/에러 시 기존 값 유지 */

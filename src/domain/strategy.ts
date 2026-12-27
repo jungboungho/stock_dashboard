@@ -30,8 +30,12 @@ export interface StrategyConfig {
   };
   /** 기준 지수 코드 (기본: IDX:COMP 나스닥 종합) */
   benchmark: 'IDX:COMP';
-  /** 나스닥 종합(IDX:COMP) 기준 전고점 (포인트 — 기본 2026.10.06 장중 사상 최고치 27,722.75) */
+  /** 나스닥 종합(IDX:COMP) 역대 최고점 (자동 갱신 · MDD 계산 기준) */
   ndxAth: number;
+  /** 역대 최고점 달성일 (YYYY-MM-DD) */
+  athDate: string | null;
+  /** 직전 사이클 고점 (신고가 +10%/+20% 축소 계산 기준 · 축소 완료 또는 MDD -10% 진입 시 역대 최고점과 동기화) */
+  breakoutBase: number;
   /** 수동 입력 현재가 (실시간 IDX:COMP 시세가 없을 때 폴백) */
   ndxCurrent: number | null;
   /** 신고가 축소 후 새 고점 대비 -10% 전까지 2배 재확대 금지 쿨다운 */
@@ -60,6 +64,7 @@ export const STRATEGY_SETTING_NOTE = '분석 → 전략 탭의 목표 비중 · 
 
 /** 나스닥 종합지수 사상 최고치 (2026-10-06 장중 27,722.75 / 종가 27,599.89) */
 export const DEFAULT_COMP_ATH = 27_722.75;
+export const DEFAULT_COMP_ATH_DATE = '2026-10-06';
 
 export function defaultStrategyConfig(): StrategyConfig {
   return {
@@ -79,6 +84,8 @@ export function defaultStrategyConfig(): StrategyConfig {
     },
     benchmark: 'IDX:COMP',
     ndxAth: DEFAULT_COMP_ATH,
+    athDate: DEFAULT_COMP_ATH_DATE,
+    breakoutBase: DEFAULT_COMP_ATH,
     ndxCurrent: null,
     cooldown: false,
     annualDeposits: {
@@ -110,6 +117,9 @@ export function normalizeStrategyConfig(raw: unknown): StrategyConfig {
   // 예전 IDX:NDX 기준 기본값(25000 / 28000)으로 저장돼 있던 설정은 IDX:COMP 사상 최고치(27,722.75)로 자동 전환
   const rawAth = numOr(r.ndxAth, d.ndxAth, 100, 1_000_000);
   const migratedAth = r.benchmark !== 'IDX:COMP' && (rawAth === 25_000 || rawAth === 28_000) ? d.ndxAth : rawAth;
+  const athDate = typeof r.athDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.athDate) ? r.athDate : migratedAth === d.ndxAth ? d.athDate : null;
+  const rawBreakout = numOr(r.breakoutBase, migratedAth, 100, 1_000_000);
+  const breakoutBase = Math.min(rawBreakout, migratedAth);
   return {
     targets: {
       nasdaq2x: numOr(t.nasdaq2x, base2x, 0, 100),
@@ -127,6 +137,8 @@ export function normalizeStrategyConfig(raw: unknown): StrategyConfig {
     },
     benchmark: 'IDX:COMP',
     ndxAth: migratedAth,
+    athDate,
+    breakoutBase,
     ndxCurrent: r.ndxCurrent == null || r.ndxCurrent === '' ? null : numOr(r.ndxCurrent, 0, 1, 1_000_000) || null,
     cooldown: Boolean(r.cooldown),
     annualDeposits: {
@@ -210,8 +222,13 @@ export interface RegimeEvaluation {
   id: RegimeId;
   label: string;
   ndxAth: number;
+  athDate: string | null;
+  breakoutBase: number;
   ndxCurrent: number | null;
+  /** 역대 최고점(ndxAth) 대비 낙폭 (항상 <= 0%) */
   deltaPct: number | null;
+  /** 직전 사이클 고점(breakoutBase) 대비 돌파율 */
+  breakoutPct: number | null;
   target2xPct: number;
   base2xPct: number;
   actionText: string;
@@ -221,44 +238,97 @@ export interface RegimeEvaluation {
   bands: BandRow[];
 }
 
+/**
+ * 실시간 시세 · NH 기간 최고점 응답으로 역대 최고점(ndxAth)을 자동 상향 갱신한다.
+ *  - 신고점 달성 시 ndxAth·athDate 를 즉시 자동 갱신 (breakoutBase 는 축소 전까지 유지해 +10/+20% 판정 가능)
+ *  - 역대 최고점 대비 MDD -10% 이상 하락하면 새 하락 사이클 시작으로 보고 쿨다운 해제 + breakoutBase 를 새 최고점에 정렬
+ */
+export function syncHighWatermark(
+  cfg: StrategyConfig,
+  observed: { price?: number | null; date?: string | null; periodHigh?: number | null; periodHighDate?: string | null },
+): { config: StrategyConfig; changed: boolean; athUpdated: boolean } {
+  let nextAth = cfg.ndxAth;
+  let nextAthDate = cfg.athDate;
+  let athUpdated = false;
+
+  const candidates: { val: number; date: string | null }[] = [];
+  if (observed.periodHigh && observed.periodHigh > 0) candidates.push({ val: observed.periodHigh, date: observed.periodHighDate ?? null });
+  if (observed.price && observed.price > 0) candidates.push({ val: observed.price, date: observed.date ?? new Date().toISOString().slice(0, 10) });
+
+  for (const c of candidates) {
+    if (c.val > nextAth + 1e-6) {
+      nextAth = Math.round(c.val * 100) / 100;
+      nextAthDate = c.date ?? nextAthDate;
+      athUpdated = true;
+    } else if (Math.abs(c.val - nextAth) < 0.05 && !nextAthDate && c.date) {
+      nextAthDate = c.date;
+    }
+  }
+
+  let nextCooldown = cfg.cooldown;
+  let nextBreakout = cfg.breakoutBase;
+  if (observed.price && observed.price > 0 && nextAth > 0) {
+    const mddPct = Math.round((observed.price / nextAth - 1) * 1e8) / 1e6;
+    if (mddPct <= -10) {
+      if (nextCooldown) nextCooldown = false;
+      if (nextBreakout < nextAth) nextBreakout = nextAth;
+    }
+  }
+
+  const changed = athUpdated || nextAthDate !== cfg.athDate || nextCooldown !== cfg.cooldown || nextBreakout !== cfg.breakoutBase;
+  if (!changed) return { config: cfg, changed: false, athUpdated: false };
+  return {
+    config: { ...cfg, ndxAth: nextAth, athDate: nextAthDate, cooldown: nextCooldown, breakoutBase: nextBreakout },
+    changed: true,
+    athUpdated,
+  };
+}
+
 export function evaluateRegime(cfg: StrategyConfig, liveNdxPrice?: number | null): RegimeEvaluation {
   const ndxCurrent = liveNdxPrice && liveNdxPrice > 0 ? liveNdxPrice : cfg.ndxCurrent;
-  const ath = cfg.ndxAth;
+  // 현재가가 기록된 최고점을 넘었으면 평가 시점에도 즉시 최신 고점으로 반영
+  const ath = ndxCurrent && ndxCurrent > cfg.ndxAth ? Math.round(ndxCurrent * 100) / 100 : cfg.ndxAth;
+  const breakoutBase = Math.min(cfg.breakoutBase || ath, ath);
   const deltaPct = ndxCurrent && ath > 0 ? Math.round((ndxCurrent / ath - 1) * 1e8) / 1e6 : null;
+  const breakoutPct = ndxCurrent && breakoutBase > 0 ? Math.round((ndxCurrent / breakoutBase - 1) * 1e8) / 1e6 : null;
 
   let id: RegimeId = 'base';
-  if (deltaPct !== null) {
-    if (deltaPct >= 20) id = 'ath20';
-    else if (deltaPct >= 10) id = 'ath10';
-    else if (deltaPct <= -30) id = 'mdd30';
+  if (deltaPct !== null && breakoutPct !== null) {
+    if (deltaPct <= -30) id = 'mdd30';
     else if (deltaPct <= -20) id = 'mdd20';
     else if (deltaPct <= -10) id = 'mdd10';
+    else if (breakoutPct >= 20) id = 'ath20';
+    else if (breakoutPct >= 10) id = 'ath10';
     else id = 'base';
   }
 
-  const bandDefs: { id: RegimeId; label: string; triggerPct: number; target2xPct: number; action: string }[] = [
-    { id: 'ath20', label: '신고가 +20% 돌파', triggerPct: 20, target2xPct: cfg.bands.ath20, action: '과열 구간 2배 축소 → ISA 내부 1배 나스닥100 또는 SCHD' },
-    { id: 'ath10', label: '신고가 +10% 돌파', triggerPct: 10, target2xPct: cfg.bands.ath10, action: '하락장 증액분 회수 · 축소 후 새 고점 대비 -10%까지 쿨다운' },
-    { id: 'base', label: '평시 (고점 ~ -9.9%)', triggerPct: 0, target2xPct: cfg.bands.base, action: '-5% 노이즈 무시 · 유지 (배당·신규입금으로만 부족 비중 보정)' },
-    { id: 'mdd10', label: 'MDD -10% 도달', triggerPct: -10, target2xPct: cfg.bands.mdd10, action: 'ISA 내부 대기 1배 → 2배 스위칭 우선 (부족 시 종합 활용)' },
-    { id: 'mdd20', label: 'MDD -20% 도달', triggerPct: -20, target2xPct: cfg.bands.mdd20, action: '종합 SCHD/배당·여력 자금 → QLD 확대' },
-    { id: 'mdd30', label: 'MDD -30% (상한선)', triggerPct: -30, target2xPct: cfg.bands.mdd30, action: '최대 상한선(Hard Cap) 도달 · 추가 레버리지 증액 금지' },
+  const bandDefs: { id: RegimeId; label: string; triggerPct: number; basePrice: number; target2xPct: number; action: string }[] = [
+    { id: 'ath20', label: '신고가 +20% 돌파', triggerPct: 20, basePrice: breakoutBase, target2xPct: cfg.bands.ath20, action: '과열 구간 2배 축소 → ISA 내부 1배 나스닥100 또는 SCHD' },
+    { id: 'ath10', label: '신고가 +10% 돌파', triggerPct: 10, basePrice: breakoutBase, target2xPct: cfg.bands.ath10, action: '하락장 증액분 회수 · 축소 후 새 고점 대비 -10%까지 쿨다운' },
+    { id: 'base', label: '평시 (고점 ~ -9.9%)', triggerPct: 0, basePrice: ath, target2xPct: cfg.bands.base, action: '-5% 노이즈 무시 · 유지 (배당·신규입금으로만 부족 비중 보정)' },
+    { id: 'mdd10', label: 'MDD -10% 도달', triggerPct: -10, basePrice: ath, target2xPct: cfg.bands.mdd10, action: 'ISA 내부 대기 1배 → 2배 스위칭 우선 (부족 시 종합 활용)' },
+    { id: 'mdd20', label: 'MDD -20% 도달', triggerPct: -20, basePrice: ath, target2xPct: cfg.bands.mdd20, action: '종합 SCHD/배당·여력 자금 → QLD 확대' },
+    { id: 'mdd30', label: 'MDD -30% (상한선)', triggerPct: -30, basePrice: ath, target2xPct: cfg.bands.mdd30, action: '최대 상한선(Hard Cap) 도달 · 추가 레버리지 증액 금지' },
   ];
 
   const activeDef = bandDefs.find((b) => b.id === id)!;
   const bands: BandRow[] = bandDefs.map((b) => ({
-    ...b,
-    triggerPrice: Math.round(ath * (1 + b.triggerPct / 100) * 100) / 100,
+    id: b.id,
+    label: b.label,
+    triggerPct: b.triggerPct,
+    target2xPct: b.target2xPct,
+    action: b.action,
+    triggerPrice: Math.round(b.basePrice * (1 + b.triggerPct / 100) * 100) / 100,
     active: b.id === id,
   }));
 
   let nextUp: RegimeEvaluation['nextUp'] = null;
   let nextDown: RegimeEvaluation['nextDown'] = null;
-  if (ndxCurrent && ath > 0) {
-    const upTargets = [10, 20].filter((p) => deltaPct! < p);
+  if (ndxCurrent && ath > 0 && breakoutBase > 0) {
+    const upTargets = [10, 20].filter((p) => breakoutPct! < p);
     if (upTargets.length) {
       const p = upTargets[0];
-      const tp = Math.round(ath * (1 + p / 100) * 100) / 100;
+      const tp = Math.round(breakoutBase * (1 + p / 100) * 100) / 100;
       nextUp = { label: `신고가 +${p}%`, triggerPrice: tp, pctAway: (tp / ndxCurrent - 1) * 100 };
     }
     const downTargets = [-10, -20, -30].filter((p) => deltaPct! > p);
@@ -273,8 +343,11 @@ export function evaluateRegime(cfg: StrategyConfig, liveNdxPrice?: number | null
     id,
     label: activeDef.label,
     ndxAth: ath,
+    athDate: cfg.athDate,
+    breakoutBase,
     ndxCurrent,
     deltaPct,
+    breakoutPct,
     target2xPct: activeDef.target2xPct,
     base2xPct: cfg.bands.base,
     actionText: activeDef.action,

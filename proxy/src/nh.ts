@@ -539,6 +539,71 @@ export async function buildQuotes(cfg: NhConfig, quotes: { code: string; currenc
   return { asOf: now.toISOString(), usdKrw, prices, changes, closes, warnings };
 }
 
+export interface IndexHighResult {
+  code: string;
+  asOf: string;
+  price: number | null;
+  high: number | null;
+  highDate: string | null;
+  closeHigh: number | null;
+  closeHighDate: string | null;
+  bars: number;
+}
+
+/**
+ * 지수(예: IDX:COMP 나스닥 종합)의 현재가와 기간 내 역대 최고점(장중 고가 · 종가)을 1회 조회.
+ * NH 해외 지수 기간별 시세(최대 1,000영업일 ≈ 4년)로 신고점 달성 시 자동 갱신에 사용한다.
+ */
+export async function buildIndexHigh(cfg: NhConfig, code: string, now = new Date()): Promise<IndexHighResult> {
+  const def = MARKET_BY_CODE[code]?.def;
+  if (!def || def.kind !== 'index') throw new Error(`지원하지 않는 지수 코드입니다: ${code}`);
+  const nh = new NhClient(cfg);
+  const r = await nh.call('/gbstock/quote/v1/symbolIndexFxPeriod', {
+    iem_cd: def.iem,
+    end_dt: marketClock(now, 'Asia/Seoul').date,
+    array_cnt: '1000',
+    maxavg: '0',
+    gubun: '1',
+    xtick: '001',
+    today_cls: '0',
+    scale_change: '0',
+  });
+  const o = rows(r, 'Output_0')[0];
+  const price = n(o?.ovrs_prpr) || null;
+  const todayHigh = Math.max(n(o?.ovrs_hgpr), n(o?.ovrs_prpr)) || 0;
+  const todayIso = iso(now);
+  let high = todayHigh;
+  let highDate: string | null = todayHigh > 0 ? todayIso : null;
+  let closeHigh = price ?? 0;
+  let closeHighDate: string | null = price ? todayIso : null;
+
+  const list = rows(r, 'Output_1');
+  for (const x of list) {
+    const rawDate = ymdOf(x.bsop_date);
+    const dIso = rawDate.length === 8 ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}` : null;
+    const c = n(x.ovrs_prpr);
+    const hi = Math.max(n(x.ovrs_hgpr), c);
+    if (hi > high) {
+      high = hi;
+      highDate = dIso;
+    }
+    if (c > closeHigh) {
+      closeHigh = c;
+      closeHighDate = dIso;
+    }
+  }
+  return {
+    code,
+    asOf: now.toISOString(),
+    price,
+    high: high > 0 ? high : null,
+    highDate,
+    closeHigh: closeHigh > 0 ? closeHigh : null,
+    closeHighDate,
+    bars: list.length,
+  };
+}
+
 const failed = (r: Json, block: string) => !rows(r, block).length && !/완료|정상|조회/.test(s(r.rsp_msg));
 
 export async function buildSync(cfg: NhConfig, quotes: { code: string; currency: Currency }[], ledger: LedgerStore | null = null): Promise<SyncResult> {

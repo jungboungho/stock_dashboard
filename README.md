@@ -133,7 +133,7 @@ src/
 proxy/                   NH 투자증권 Open API 중계 서버 (조회 전용, 주문 API 없음)
   src/nh.ts              토큰 캐시(24h) · 5req/s 병렬 파이프라이닝 · 429 안전 재시도 · 잔고 cts 연속조회 · 시세/배당
   src/markets.ts         지수 · 환율 · 금 목록 (NH 코드 · 장 시간 · 단위 · 검색어)
-  src/handler.ts         /health · /sync · /quotes · /instruments(공유 목록 · NH 마스터 전달), 토큰 인증, CORS
+  src/handler.ts         /health · /sync · /quotes · /index-high(지수 역대 최고점 자동 조회) · /instruments(공유 목록 · NH 마스터 전달), 토큰 인증, CORS
   src/worker.ts          Cloudflare Worker 진입점
   src/dev.ts             로컬 개발 중계 서버 (npm run proxy)
   setup.mjs              npm run worker:setup (Cloudflare 로그인 · KV · 배포 · 비밀값)

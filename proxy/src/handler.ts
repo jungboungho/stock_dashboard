@@ -1,4 +1,4 @@
-import { buildQuotes, buildSync, parseAccountMap, type Currency, type LedgerStore, type TokenStore } from './nh';
+import { buildIndexHigh, buildQuotes, buildSync, parseAccountMap, type Currency, type LedgerStore, type TokenStore } from './nh';
 
 // 중계 서버 공통 처리 (Cloudflare Worker · 로컬 개발 서버가 같이 씀)
 //  GET  /health  → 설정된 계좌 이름 (NH 호출 없음)
@@ -65,6 +65,11 @@ export async function handle(req: Request, rawEnv: ProxyEnv, tokens: TokenStore,
   try {
     if (req.method === 'GET' && path === '/health') {
       return json({ ok: true, accounts: parseAccountMap(env.NH_ACCOUNTS ?? '').map((a) => a.name) });
+    }
+    if (req.method === 'GET' && path === '/index-high') {
+      const code = new URL(req.url).searchParams.get('code') ?? 'IDX:COMP';
+      const result = await buildIndexHigh({ appKey: env.NH_APP_KEY, appSecret: env.NH_APP_SECRET, accounts: '', tokens }, code);
+      return json(result);
     }
     if (req.method === 'POST' && path === '/quotes') {
       const body = (await req.json().catch(() => ({}))) as { quotes?: { code: string; currency: Currency }[]; includeFx?: boolean };

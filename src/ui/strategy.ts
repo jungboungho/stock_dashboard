@@ -40,10 +40,15 @@ export function renderStrategyPane(
   hooks: StrategyUiHooks,
 ) {
   const r = ev.regime;
+  const athDateTag = r.athDate ? ` · ${r.athDate}` : '';
+  const breakoutNote =
+    r.ndxAth > r.breakoutBase + 0.05 && r.breakoutPct !== null
+      ? ` · 직전 고점(${number(r.breakoutBase)}) 대비 ${r.breakoutPct >= 0 ? '+' : ''}${r.breakoutPct.toFixed(2)}%`
+      : '';
   const ndxDeltaText =
     r.deltaPct === null
-      ? '현재 지수 미조회'
-      : `${r.deltaPct >= 0 ? '+' : ''}${r.deltaPct.toFixed(2)}% (기준 고점 ${number(r.ndxAth)})`;
+      ? `역대 최고점 ${number(r.ndxAth)}${athDateTag} (자동 갱신)`
+      : `역대 최고점 ${number(r.ndxAth)}${athDateTag} 대비 ${r.deltaPct >= 0 ? '+' : ''}${r.deltaPct.toFixed(2)}%${breakoutNote} (신고점 자동 갱신)`;
   const regimeTone =
     r.id === 'mdd10' || r.id === 'mdd20' || r.id === 'mdd30'
       ? 'down'
@@ -233,8 +238,8 @@ export function renderStrategyPane(
           <p class="hint">현재 ${r.ndxCurrent ? `<b>${number(r.ndxCurrent)}</b>` : '미조회'} · ${escapeHtml(ndxDeltaText)}</p>
         </div>
         <div class="action-pills">
-          ${hooks.canFetchNdx ? `<button type="button" class="btn small-btn" data-st-act="fetch-ndx" ${hooks.fetchingNdx ? 'disabled' : ''}>${hooks.fetchingNdx ? '조회 중…' : '↻ 나스닥 시세'}</button>` : ''}
-          ${r.ndxCurrent ? `<button type="button" class="btn small-btn" data-st-act="set-ath-now" title="현재 나스닥 종합 지수(${number(r.ndxCurrent)})를 새 기준 고점으로 설정">현재가 = 고점</button>` : ''}
+          ${hooks.canFetchNdx ? `<button type="button" class="btn small-btn" data-st-act="fetch-ndx" ${hooks.fetchingNdx ? 'disabled' : ''}>${hooks.fetchingNdx ? '조회 중…' : '↻ 나스닥 시세 · 고점'}</button>` : ''}
+          ${r.id === 'ath10' || r.id === 'ath20' || r.ndxAth > r.breakoutBase + 0.05 ? `<button type="button" class="btn small-btn primary" data-st-act="confirm-reduce" title="2배 축소 완료 시 신고가 기준선을 현재 최고점(${number(r.ndxAth)})으로 동기화하고 쿨다운을 켭니다">축소 완료 · 기준 동기화</button>` : ''}
           <button type="button" class="btn small-btn${cfg.cooldown ? ' primary' : ''}" data-st-act="toggle-cooldown" title="신고가 축소 후 새 고점 대비 -10% 도달 전까지 재확대 금지">쿨다운 ${cfg.cooldown ? 'ON' : 'OFF'}</button>
         </div>
       </div>
@@ -284,8 +289,8 @@ export function renderStrategyPane(
     else if (act === 'edit-bands') openBandsDialog(cfg, ev.regime.ndxCurrent, hooks.onConfigChange);
     else if (act === 'edit-deposits') openDepositsDialog(cfg, hooks.onConfigChange);
     else if (act === 'toggle-cooldown') hooks.onConfigChange({ ...cfg, cooldown: !cfg.cooldown });
-    else if (act === 'set-ath-now' && ev.regime.ndxCurrent) {
-      hooks.onConfigChange({ ...cfg, ndxAth: Math.round(ev.regime.ndxCurrent * 100) / 100 });
+    else if (act === 'confirm-reduce') {
+      hooks.onConfigChange({ ...cfg, ndxAth: ev.regime.ndxAth, breakoutBase: ev.regime.ndxAth, cooldown: true });
     }
     else if (act === 'fetch-ndx') void hooks.onFetchNdx?.();
     else if (act === 'reset') {
@@ -341,7 +346,7 @@ function openBandsDialog(cfg: StrategyConfig, liveNdx: number | null, save: (nex
     fields: [
       {
         name: 'ndxAth',
-        label: '나스닥 종합 기준 전고점 (포인트)',
+        label: '역대 최고점 (MDD 계산 · 신고점 시 자동 갱신)',
         type: 'number',
         step: 'any',
         value: cfg.ndxAth,
@@ -349,6 +354,15 @@ function openBandsDialog(cfg: StrategyConfig, liveNdx: number | null, save: (nex
         hint: liveNdx
           ? `현재 지수 ${number(liveNdx)} · 2026.10.06 최고점 장중 27,722.75 / 종가 27,599.89`
           : '2026.10.06 사상 최고치: 장중 27,722.75 / 종가 27,599.89',
+      },
+      {
+        name: 'breakoutBase',
+        label: '신고가(+10/+20%) 기준 고점 (직전 사이클 고점)',
+        type: 'number',
+        step: 'any',
+        value: cfg.breakoutBase,
+        required: true,
+        hint: '신고점 갱신 중에도 +10%/+20% 돌파 여부를 계산하는 기준선 (축소 완료 시 자동 동기화)',
       },
       { name: 'ndxCurrent', label: '나스닥 종합 현재가 (수동 폴백, 선택)', type: 'number', step: 'any', value: cfg.ndxCurrent, hint: '비우면 실시간 IDX:COMP 시세를 사용합니다' },
       { name: 'ath20', label: '신고가 +20% 돌파 시 목표 2배 (%)', type: 'number', step: '1', value: cfg.bands.ath20, required: true },
@@ -360,7 +374,9 @@ function openBandsDialog(cfg: StrategyConfig, liveNdx: number | null, save: (nex
     ],
     onSubmit: (v) => {
       const ndxAth = parseNumber(v.ndxAth);
-      if (!ndxAth || ndxAth <= 0) throw new Error('기준 전고점은 0보다 커야 합니다.');
+      if (!ndxAth || ndxAth <= 0) throw new Error('역대 최고점은 0보다 커야 합니다.');
+      const breakoutBase = parseNumber(v.breakoutBase) ?? ndxAth;
+      if (breakoutBase <= 0) throw new Error('신고가 기준 고점은 0보다 커야 합니다.');
       const ndxCurrent = parseNumber(v.ndxCurrent);
       const base = parseNumber(v.base) ?? cfg.bands.base;
       const ath20 = parseNumber(v.ath20) ?? cfg.bands.ath20;
@@ -373,6 +389,7 @@ function openBandsDialog(cfg: StrategyConfig, liveNdx: number | null, save: (nex
         normalizeStrategyConfig({
           ...cfg,
           ndxAth,
+          breakoutBase: Math.min(breakoutBase, ndxAth),
           ndxCurrent,
           targets: { ...cfg.targets, nasdaq2x: base, dividend: Math.max(0, Math.round((cfg.targets.dividend - diff) * 10) / 10) },
           bands: { ath20, ath10, base, mdd10, mdd20, mdd30 },

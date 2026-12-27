@@ -7,6 +7,7 @@ import {
   normalizeStrategyConfig,
   strategyFromText,
   strategyToText,
+  syncHighWatermark,
 } from '../src/domain/strategy';
 import type { Position } from '../src/data/model';
 
@@ -27,7 +28,7 @@ const pos = (accountId: string, code: string, name: string, valueKRW: number, co
 describe('전략 설정 및 종목 분류', () => {
   it('기본 설정 직렬화/역직렬화가 왕복 일치한다', () => {
     const cfg = defaultStrategyConfig();
-    cfg.ndxAth = 26_123;
+    cfg.ndxAth = 29_123;
     cfg.bands.mdd10 = 52;
     cfg.cooldown = true;
     const restored = strategyFromText(strategyToText(cfg));
@@ -74,8 +75,27 @@ describe('나스닥 종합 MDD · 신고가 동적 밴드 판정', () => {
   });
 
   it('신고가 +10% / +20% 돌파 시 2배 목표 비중이 40/35%로 축소된다', () => {
-    expect(evaluateRegime(cfg, 22_100)).toMatchObject({ id: 'ath10', target2xPct: 40 });
-    expect(evaluateRegime(cfg, 24_200)).toMatchObject({ id: 'ath20', target2xPct: 35 });
+    const c = { ...cfg, ndxAth: 20_000, breakoutBase: 20_000 };
+    expect(evaluateRegime(c, 22_100)).toMatchObject({ id: 'ath10', target2xPct: 40, ndxAth: 22_100 });
+    expect(evaluateRegime(c, 24_200)).toMatchObject({ id: 'ath20', target2xPct: 35, ndxAth: 24_200 });
+  });
+
+  it('신고점 달성 시 syncHighWatermark가 역대 최고점을 자동 갱신하고, 새 고점 대비 MDD -10%에서 쿨다운을 해제한다', () => {
+    const base = { ...defaultStrategyConfig(), ndxAth: 27_722.75, breakoutBase: 27_722.75, cooldown: true };
+    // 1) 신고점 31,000 돌파 → 역대 최고점은 31,000으로 자동 상향, breakoutBase는 27,722.75 유지해 +10% 돌파 감지
+    const up = syncHighWatermark(base, { price: 31_000, date: '2027-06-15' });
+    expect(up.athUpdated).toBe(true);
+    expect(up.config.ndxAth).toBe(31_000);
+    expect(up.config.athDate).toBe('2027-06-15');
+    expect(up.config.breakoutBase).toBe(27_722.75);
+    expect(evaluateRegime(up.config, 31_000)).toMatchObject({ id: 'ath10', target2xPct: 40 });
+
+    // 2) 새 최고점 31,000 대비 -10% (27,900) 하락 → MDD -10% 진입 + 쿨다운 자동 해제 + breakoutBase 동기화
+    const down = syncHighWatermark(up.config, { price: 27_900, date: '2027-08-01' });
+    expect(down.config.ndxAth).toBe(31_000);
+    expect(down.config.cooldown).toBe(false);
+    expect(down.config.breakoutBase).toBe(31_000);
+    expect(evaluateRegime(down.config, 27_900)).toMatchObject({ id: 'mdd10', target2xPct: 50 });
   });
 });
 
