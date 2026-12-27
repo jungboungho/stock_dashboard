@@ -43,7 +43,7 @@ export function renderStrategyPane(
   const athDateTag = r.athDate ? ` · ${r.athDate}` : '';
   const breakoutNote =
     r.ndxAth > r.breakoutBase + 0.05 && r.breakoutPct !== null
-      ? ` · 직전 고점(${number(r.breakoutBase)}) 대비 ${r.breakoutPct >= 0 ? '+' : ''}${r.breakoutPct.toFixed(2)}%`
+      ? ` · 신고가 돌파 기준(${number(r.breakoutBase)}) 대비 ${r.breakoutPct >= 0 ? '+' : ''}${r.breakoutPct.toFixed(2)}%`
       : '';
   const ndxDeltaText =
     r.deltaPct === null
@@ -342,11 +342,11 @@ function openTargetsDialog(cfg: StrategyConfig, save: (next: StrategyConfig) => 
 function openBandsDialog(cfg: StrategyConfig, liveNdx: number | null, save: (next: StrategyConfig) => void) {
   openForm({
     title: 'MDD · 신고가 2배 비중 밴드',
-    description: '나스닥 종합(IDX:COMP) 기준 전고점과 각 구간 도달 시 목표 나스닥 2배 비중(%)을 직접 조정합니다.',
+    description: '나스닥 종합(IDX:COMP) 역대 최고점(신고점 시 자동 갱신)과 구간별 목표 2배 비중(%)을 조정합니다.',
     fields: [
       {
         name: 'ndxAth',
-        label: '역대 최고점 (MDD 계산 · 신고점 시 자동 갱신)',
+        label: '나스닥 종합 역대 최고점 (포인트 · 자동 갱신)',
         type: 'number',
         step: 'any',
         value: cfg.ndxAth,
@@ -354,15 +354,6 @@ function openBandsDialog(cfg: StrategyConfig, liveNdx: number | null, save: (nex
         hint: liveNdx
           ? `현재 지수 ${number(liveNdx)} · 2026.10.06 최고점 장중 27,722.75 / 종가 27,599.89`
           : '2026.10.06 사상 최고치: 장중 27,722.75 / 종가 27,599.89',
-      },
-      {
-        name: 'breakoutBase',
-        label: '신고가(+10/+20%) 기준 고점 (직전 사이클 고점)',
-        type: 'number',
-        step: 'any',
-        value: cfg.breakoutBase,
-        required: true,
-        hint: '신고점 갱신 중에도 +10%/+20% 돌파 여부를 계산하는 기준선 (축소 완료 시 자동 동기화)',
       },
       { name: 'ndxCurrent', label: '나스닥 종합 현재가 (수동 폴백, 선택)', type: 'number', step: 'any', value: cfg.ndxCurrent, hint: '비우면 실시간 IDX:COMP 시세를 사용합니다' },
       { name: 'ath20', label: '신고가 +20% 돌파 시 목표 2배 (%)', type: 'number', step: '1', value: cfg.bands.ath20, required: true },
@@ -375,8 +366,6 @@ function openBandsDialog(cfg: StrategyConfig, liveNdx: number | null, save: (nex
     onSubmit: (v) => {
       const ndxAth = parseNumber(v.ndxAth);
       if (!ndxAth || ndxAth <= 0) throw new Error('역대 최고점은 0보다 커야 합니다.');
-      const breakoutBase = parseNumber(v.breakoutBase) ?? ndxAth;
-      if (breakoutBase <= 0) throw new Error('신고가 기준 고점은 0보다 커야 합니다.');
       const ndxCurrent = parseNumber(v.ndxCurrent);
       const base = parseNumber(v.base) ?? cfg.bands.base;
       const ath20 = parseNumber(v.ath20) ?? cfg.bands.ath20;
@@ -389,7 +378,7 @@ function openBandsDialog(cfg: StrategyConfig, liveNdx: number | null, save: (nex
         normalizeStrategyConfig({
           ...cfg,
           ndxAth,
-          breakoutBase: Math.min(breakoutBase, ndxAth),
+          breakoutBase: ndxAth,
           ndxCurrent,
           targets: { ...cfg.targets, nasdaq2x: base, dividend: Math.max(0, Math.round((cfg.targets.dividend - diff) * 10) / 10) },
           bands: { ath20, ath10, base, mdd10, mdd20, mdd30 },
