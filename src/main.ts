@@ -40,6 +40,7 @@ import { yearlyReturns } from './domain/yearly';
 import {
   evaluateStrategy,
   loadStrategyConfig,
+  reconcileStrategyState,
   saveStrategyConfig,
   STRATEGY_SETTING,
   STRATEGY_SETTING_NOTE,
@@ -2549,15 +2550,24 @@ function renderStrategySection() {
   if (!el || !model) return;
   const ids = allIds();
   const accountNames = Object.fromEntries(model.accounts.map((a) => [a.id, a.name]));
-  const ev = evaluateStrategy({
+  const params = {
     positions: model.positions(ids),
     cashByAccount: model.cash(ids),
     accountNames,
     deposits: model.deposits,
     asOf: model.asOf,
-    config: strategyCfg,
     liveNdxPrice: currentNdxPrice(),
-  });
+  };
+  let ev = evaluateStrategy({ ...params, config: strategyCfg });
+  // 실제 계좌 데이터(엑셀)일 때만 계좌/입금 업데이트 기반 자동 체크 · 상태 동기화 저장
+  if (model.source === 'excel') {
+    const rec = reconcileStrategyState(strategyCfg, ev, model.deposits);
+    if (rec.changed) {
+      strategyCfg = rec.config;
+      saveStrategyConfig(strategyCfg);
+      ev = evaluateStrategy({ ...params, config: strategyCfg });
+    }
+  }
   const canFetchNdx = Boolean(excelBook && loadSyncSettings()?.token);
   renderStrategyPane(el, ev, strategyCfg, {
     canFetchNdx,

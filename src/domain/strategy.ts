@@ -48,14 +48,18 @@ export interface StrategyConfig {
   };
   /** ISA 최초 납입 연도 (3년 의무기간 계산용) */
   isaStartYear: number;
+  /** ISA 만기 리셋 기준일 (YYYY-MM-DD, 같은 해 재개설 시 해지 출금 이후 납입분만 누적 한도에 집계) */
+  isaStartDate?: string;
   /** ISA 누적 납입 한도 (원, 기본 1억) */
   isaCumulativeCap: number;
   /** 해외주식 양도소득세 연간 기본공제 (원, 기본 250만) */
   annualTaxFreeGain: number;
   /** 양도세 비과세 250만 공제를 이미 소진한 연도 (예: 2026) */
   taxFreeUsedYear: number;
-  /** 사용자가 수동 체크한 마일스톤 ID 목록 */
+  /** 사용자가 수동 체크했거나 계좌 업데이트로 자동 완료 기록된 마일스톤 ID 목록 */
   doneMilestones: string[];
+  /** 종합계좌 고차익 정리 대상(TSLA 등) 보유 이력 — 매도 완료 감지 시 해당 연도 250만 공제 자동 완료 처리 */
+  hadGeneralGainCleanup?: boolean;
 }
 
 export const STRATEGY_KEY = 'stock-dashboard:strategy:v1';
@@ -147,10 +151,12 @@ export function normalizeStrategyConfig(raw: unknown): StrategyConfig {
       irp: numOr(ad.irp, d.annualDeposits.irp, 0, 1e10),
     },
     isaStartYear: Math.round(numOr(r.isaStartYear, d.isaStartYear, 2016, 2100)),
+    ...(typeof r.isaStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.isaStartDate) ? { isaStartDate: r.isaStartDate } : {}),
     isaCumulativeCap: numOr(r.isaCumulativeCap, d.isaCumulativeCap, 1_000_000, 1e10),
     annualTaxFreeGain: numOr(r.annualTaxFreeGain, d.annualTaxFreeGain, 0, 1e9),
     taxFreeUsedYear: Math.round(numOr(r.taxFreeUsedYear, d.taxFreeUsedYear, 2020, 2100)),
     doneMilestones: Array.isArray(r.doneMilestones) ? r.doneMilestones.filter((x): x is string => typeof x === 'string') : [],
+    ...(r.hadGeneralGainCleanup ? { hadGeneralGainCleanup: true } : {}),
   };
 }
 
@@ -401,6 +407,8 @@ export interface AccountPlaybook {
   statusLabel: string;
   taxBadge: string;
   estimatedTaxKRW: number;
+  /** 종합계좌 등 정리 대상 종목의 합산 평가차익(원) */
+  sellGainKRW?: number;
   actions: AccountActionItem[];
 }
 
@@ -604,6 +612,7 @@ export function evaluateStrategy(params: {
       let statusLabel = '목표 일치';
       let taxBadge = '세금 0원';
       let estimatedTaxKRW = 0;
+      let sellGainKRW = 0;
       let ruleSummary = '';
 
       if (role === 'isa') {
@@ -792,6 +801,7 @@ export function evaluateStrategy(params: {
         const qldPos = data.positions.filter((p) => classifyPosition(p, acc) === 'nasdaq2x');
         const qldKRW = qldPos.reduce((s, p) => s + p.valueKRW, 0);
         const totalSellGain = cleanupPos.reduce((s, p) => s + (p.valueKRW - p.costKRW), 0);
+        sellGainKRW = totalSellGain;
         const usedThisYear = year <= config.taxFreeUsedYear;
         const deduction = usedThisYear ? 0 : config.annualTaxFreeGain;
         const taxableGain = Math.max(0, totalSellGain - deduction);
@@ -871,12 +881,16 @@ export function evaluateStrategy(params: {
         statusLabel,
         taxBadge,
         estimatedTaxKRW,
+        ...(sellGainKRW !== 0 ? { sellGainKRW } : {}),
         actions,
       };
     });
 
   // ── 연간 정기입금 진행률 (입금내역 시트 자동 연동) ──
-  const sumDeposits = (match: (accName: string) => boolean, opts?: { onlyYear?: number; fromYear?: number }) => {
+  const sumDeposits = (
+    match: (accName: string) => boolean,
+    opts?: { onlyYear?: number; fromYear?: number; afterDate?: string; onlyPositive?: boolean },
+  ) => {
     if (!deposits?.rows.length) return 0;
     const idxs = deposits.accounts.map((a, i) => (match(a) ? i : -1)).filter((i) => i >= 0);
     if (!idxs.length) return 0;
@@ -885,16 +899,26 @@ export function evaluateStrategy(params: {
       const y = Number(r.date.slice(0, 4));
       if (opts?.onlyYear !== undefined && y !== opts.onlyYear) continue;
       if (opts?.fromYear !== undefined && y < opts.fromYear) continue;
-      for (const i of idxs) sum += r.amounts[i] ?? 0;
+      if (opts?.afterDate && r.date <= opts.afterDate) continue;
+      for (const i of idxs) {
+        const v = r.amounts[i] ?? 0;
+        if (opts?.onlyPositive && v <= 0) continue;
+        sum += v;
+      }
     }
     return Math.max(0, sum);
   };
 
-  const isaYear = sumDeposits((a) => normalizeAccountRole(a) === 'isa', { onlyYear: year });
-  // 현재 ISA 사이클(isaStartYear 이후) 누적 납입금만 집계해 3년 만기 재개설 후 1억 한도를 다시 추적
-  const isaCum = sumDeposits((a) => normalizeAccountRole(a) === 'isa', { fromYear: config.isaStartYear });
-  const pen1Year = sumDeposits((a) => normalizeAccountRole(a) === 'pension1', { onlyYear: year });
-  const irpYear = sumDeposits((a) => normalizeAccountRole(a) === 'irp', { onlyYear: year });
+  // 연간 납입한도(ISA 2,000만 · 연금1 624만 · IRP 300만)는 출금으로 복원되지 않으므로 당해 양(+) 입금 합계 기준
+  const isaYear = sumDeposits((a) => normalizeAccountRole(a) === 'isa', { onlyYear: year, onlyPositive: true });
+  // 현재 ISA 사이클(isaStartYear · 해지 리셋일 이후) 누적 납입금만 집계해 3년 만기 재개설 후 1억 한도를 다시 추적
+  const isaCum = sumDeposits((a) => normalizeAccountRole(a) === 'isa', {
+    fromYear: config.isaStartYear,
+    afterDate: config.isaStartDate,
+    onlyPositive: true,
+  });
+  const pen1Year = sumDeposits((a) => normalizeAccountRole(a) === 'pension1', { onlyYear: year, onlyPositive: true });
+  const irpYear = sumDeposits((a) => normalizeAccountRole(a) === 'irp', { onlyYear: year, onlyPositive: true });
 
   const mkTrack = (
     id: DepositTrack['id'],
@@ -1177,4 +1201,80 @@ export function evaluateStrategy(params: {
     year,
     month,
   };
+}
+
+/**
+ * 계좌 잔고 · 입금내역이 업데이트되었을 때 수동 체크 없이도 완료된 체크리스트 항목과
+ * 연관 상태(과열 축소 쿨다운 · ISA 다음 사이클 · 해당 연도 250만 공제 소진)를 자동 반영한다.
+ */
+export function reconcileStrategyState(
+  cfg: StrategyConfig,
+  ev: StrategyEvaluation,
+  deposits?: DashboardData['deposits'],
+): { config: StrategyConfig; changed: boolean } {
+  let next = cfg;
+  let changed = false;
+  const doneSet = new Set(cfg.doneMilestones);
+
+  // 1) 과열 축소(ath10/ath20) 또는 MDD 확대(mdd10/20/30)가 실제 계좌 비중으로 이미 충족되었으면 자동 체크 + 상태 동기화
+  for (const item of ev.checklist) {
+    if (!item.autoDone) continue;
+    if (item.category === 'mdd' && !doneSet.has(item.id)) {
+      doneSet.add(item.id);
+      changed = true;
+      if (item.syncBreakoutOnCheck) {
+        next = { ...next, ndxAth: ev.regime.ndxAth, breakoutBase: ev.regime.ndxAth, cooldown: true };
+      }
+    }
+  }
+
+  // 2) 종합계좌 고차익 정리 종목(TSLA 등, 차익 >= 250만) 보유 → 매도 완료 시 해당 연도 250만 공제 자동 완료 처리
+  const genPlan = ev.accountPlans.find((a) => a.role === 'general');
+  const hasHighGainSell = Boolean(
+    genPlan &&
+      (genPlan.estimatedTaxKRW > 0 || (genPlan.sellGainKRW ?? 0) >= next.annualTaxFreeGain) &&
+      genPlan.actions.some((a) => a.kind === 'sell'),
+  );
+  if (hasHighGainSell && !next.hadGeneralGainCleanup) {
+    next = { ...next, hadGeneralGainCleanup: true };
+    changed = true;
+  } else if (!hasHighGainSell && next.hadGeneralGainCleanup && genPlan && !genPlan.actions.some((a) => a.kind === 'sell')) {
+    const updatedTaxYear = Math.max(next.taxFreeUsedYear, ev.year);
+    doneSet.add(`tax-free:${ev.year}`);
+    const { hadGeneralGainCleanup: _removed, ...rest } = next;
+    next = { ...rest, taxFreeUsedYear: updatedTaxYear };
+    changed = true;
+  }
+
+  // 3) 입금내역에 ISA 3년 만기 해지 출금(<= -3,000만, 만기 연도 이후)이 기록되면 ISA 리셋 자동 체크 + 새 사이클 시작
+  const isaMaturityYear = next.isaStartYear + 3;
+  if (deposits?.rows.length) {
+    const isaIdxs = deposits.accounts.map((a, i) => (normalizeAccountRole(a) === 'isa' ? i : -1)).filter((i) => i >= 0);
+    if (isaIdxs.length) {
+      const resetRow = deposits.rows.find((r) => {
+        const y = Number(r.date.slice(0, 4));
+        if (y < isaMaturityYear) return false;
+        if (next.isaStartDate && r.date <= next.isaStartDate) return false;
+        const amt = isaIdxs.reduce((s, i) => s + (r.amounts[i] ?? 0), 0);
+        return amt <= -30_000_000;
+      });
+      if (resetRow) {
+        const resetYear = Number(resetRow.date.slice(0, 4));
+        doneSet.add(`isa-reset:${next.isaStartYear}`);
+        // 출금 이후 같은 해 또는 다음 해에 새 ISA 입금이 있으면 그 연도로, 없으면 출금 연도로 전진
+        const nextPositive = deposits.rows.find((r) => {
+          if (r.date <= resetRow.date) return false;
+          return isaIdxs.reduce((s, i) => s + (r.amounts[i] ?? 0), 0) > 0;
+        });
+        const newStart = nextPositive ? Number(nextPositive.date.slice(0, 4)) : resetYear;
+        if (newStart > next.isaStartYear) {
+          next = { ...next, isaStartYear: newStart, isaStartDate: resetRow.date };
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (!changed) return { config: cfg, changed: false };
+  return { config: normalizeStrategyConfig({ ...next, doneMilestones: [...doneSet] }), changed: true };
 }

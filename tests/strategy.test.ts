@@ -5,6 +5,7 @@ import {
   evaluateRegime,
   evaluateStrategy,
   normalizeStrategyConfig,
+  reconcileStrategyState,
   strategyFromText,
   strategyToText,
   syncHighWatermark,
@@ -264,5 +265,107 @@ describe('계좌별 실행 액션 및 정기입금 평가 (evaluateStrategy)', (
     });
     expect(evAfter.buckets.find((b) => b.id === 'dividend')?.currentKRW).toBe(120_000_000); // 종합 SCHD 8,800만 + ISA 458730 3,200만
     expect(evAfter.checklist.find((c) => c.id === 'account-isa-switch')).toMatchObject({ autoDone: true, done: true });
+  });
+
+  it('수동 체크 없이도 계좌/입금 업데이트가 반영되면 reconcileStrategyState가 체크리스트와 상태를 자동 완료한다', () => {
+    // 1) 과열 축소(ath10: 목표 40%)를 실제 계좌에서 실행하고 수동 체크하지 않아도 자동 완료 + 쿨다운 ON + 기준선 동기화
+    let cfg = { ...defaultStrategyConfig(), ndxAth: 30_600, breakoutBase: 27_722.75, cooldown: false };
+    const evReduced = evaluateStrategy({
+      positions: [
+        pos('ISA', '418660', 'TIGER 미국나스닥100레버리지(합성)', 50_000_000),
+        pos('ISA', '458730', 'TIGER 미국배당다우존스', 32_000_000),
+        pos('ISA', '133690', 'TIGER 미국나스닥100', 28_000_000),
+        pos('종합', 'QLD', '프로셰어즈 QQQ 2배 ETF', 110_000_000),
+        pos('종합', 'SCHD', '슈왑 미국 배당주 ETF', 88_000_000),
+        pos('연금1', '381170', 'TIGER 미국테크TOP10 INDXX', 82_000_000),
+        pos('IRP', '442570', 'RISE TDF2050액티브 적격', 10_000_000),
+      ],
+      cashByAccount: {},
+      accountNames: { ISA: 'ISA', 종합: '종합', 연금1: '연금1', IRP: 'IRP' },
+      asOf: '2028-06-16',
+      config: cfg,
+      liveNdxPrice: 30_600,
+    });
+    const recAth = reconcileStrategyState(cfg, evReduced);
+    expect(recAth.changed).toBe(true);
+    expect(recAth.config.cooldown).toBe(true);
+    expect(recAth.config.breakoutBase).toBe(30_600);
+    expect(recAth.config.doneMilestones).toContain('ath:27723:ath10');
+
+    // 2) 2027년 TSLA 보유 -> 매도 완료 업데이트 시 2027년 250만 공제 자동 완료 처리
+    let taxCfg = defaultStrategyConfig();
+    const evBeforeSell = evaluateStrategy({
+      positions: [pos('종합', 'TSLA', '테슬라', 57_000_000, 22_000_000), pos('종합', 'SCHD', '슈왑 미국 배당주 ETF', 120_000_000)],
+      cashByAccount: {},
+      accountNames: { 종합: '종합' },
+      asOf: '2027-01-05',
+      config: taxCfg,
+      liveNdxPrice: 25_500,
+    });
+    taxCfg = reconcileStrategyState(taxCfg, evBeforeSell).config;
+    expect(taxCfg.hadGeneralGainCleanup).toBe(true);
+
+    const evAfterSell = evaluateStrategy({
+      positions: [pos('종합', 'QLD', '프로셰어즈 QQQ 2배 ETF', 57_000_000), pos('종합', 'SCHD', '슈왑 미국 배당주 ETF', 120_000_000)],
+      cashByAccount: {},
+      accountNames: { 종합: '종합' },
+      asOf: '2027-01-10',
+      config: taxCfg,
+      liveNdxPrice: 25_500,
+    });
+    const recSell = reconcileStrategyState(taxCfg, evAfterSell);
+    expect(recSell.config.taxFreeUsedYear).toBe(2027);
+    expect(recSell.config.hadGeneralGainCleanup).toBeUndefined();
+    expect(strategyFromText(strategyToText(recSell.config))).toEqual(recSell.config);
+    const evPost = evaluateStrategy({
+      positions: [pos('종합', 'QLD', '프로셰어즈 QQQ 2배 ETF', 57_000_000), pos('종합', 'SCHD', '슈왑 미국 배당주 ETF', 120_000_000)],
+      cashByAccount: {},
+      accountNames: { 종합: '종합' },
+      asOf: '2027-01-10',
+      config: recSell.config,
+      liveNdxPrice: 25_500,
+    });
+    expect(evPost.checklist.find((c) => c.id === 'tax-free:2027')).toMatchObject({ autoDone: true, done: true });
+
+    // 3) 입금내역에 ISA 3년 만기 해지 출금(-6,000만) + 새 ISA 입금(+2,000만) 기록 시 자동 리셋 및 isaStartYear 전진
+    const isaDeposits = {
+      accounts: ['ISA'],
+      rows: [
+        { date: '2024-03-01', amounts: [20_000_000] },
+        { date: '2025-01-10', amounts: [20_000_000] },
+        { date: '2026-01-10', amounts: [20_000_000] },
+        { date: '2027-01-10', amounts: [20_000_000] },
+        { date: '2028-01-10', amounts: [20_000_000] },
+        { date: '2028-03-15', amounts: [-100_000_000] },
+        { date: '2028-04-01', amounts: [20_000_000] },
+      ],
+    };
+    const evIsa = evaluateStrategy({
+      positions: [pos('ISA', '418660', 'TIGER 미국나스닥100레버리지(합성)', 20_000_000)],
+      cashByAccount: {},
+      accountNames: { ISA: 'ISA' },
+      deposits: isaDeposits,
+      asOf: '2028-04-05',
+      config: defaultStrategyConfig(),
+      liveNdxPrice: 27_000,
+    });
+    const recIsa = reconcileStrategyState(defaultStrategyConfig(), evIsa, isaDeposits);
+    expect(recIsa.changed).toBe(true);
+    expect(recIsa.config.isaStartYear).toBe(2028);
+    expect(recIsa.config.isaStartDate).toBe('2028-03-15');
+    expect(recIsa.config.doneMilestones).toContain('isa-reset:2024');
+    // 리셋 후 재평가 시 새 ISA 누적(출금 이후 2,000만)과 2028년 정기입금 완료가 정확히 반영됨
+    const evIsaAfter = evaluateStrategy({
+      positions: [pos('ISA', '418660', 'TIGER 미국나스닥100레버리지(합성)', 20_000_000)],
+      cashByAccount: {},
+      accountNames: { ISA: 'ISA' },
+      deposits: isaDeposits,
+      asOf: '2028-04-05',
+      config: recIsa.config,
+      liveNdxPrice: 27_000,
+    });
+    expect(evIsaAfter.deposits.find((d) => d.id === 'isa')?.cumulativeKRW).toBe(20_000_000);
+    expect(evIsaAfter.checklist.find((c) => c.id === 'deposit:isa:2028')).toMatchObject({ autoDone: true, done: true });
+    expect(evIsaAfter.checklist.find((c) => c.id === 'isa-reset:2028')).toBeTruthy();
   });
 });

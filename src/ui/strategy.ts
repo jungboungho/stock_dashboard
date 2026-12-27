@@ -227,7 +227,7 @@ export function renderStrategyPane(
       <div class="st-sec-head">
         <div>
           <h3>상황별 실행 체크리스트</h3>
-          <p class="hint">${ev.year}년 ${ev.month}월 · MDD · 비율 · 입금 상태에 따라 자동 갱신 (잔고/입금 반영 시 자동 완료)</p>
+          <p class="hint">${ev.year}년 ${ev.month}월 · 계좌·입금 업데이트 시 완료된 항목은 자동 체크됩니다 (직접 체크 가능)</p>
         </div>
         <div class="st-counts">
           ${nowItems.length ? `<span class="st-badge now">지금 실행 ${nowItems.length}</span>` : ''}
@@ -326,6 +326,7 @@ export function renderStrategyPane(
     // ISA 3년 만기 한도 리셋 체크 시 새 ISA 시작 연도(올해)로 자동 전진
     if (box.checked && box.dataset.resetIsa === '1') {
       next.isaStartYear = ev.year;
+      delete next.isaStartDate;
     }
     hooks.onConfigChange(next);
   };
