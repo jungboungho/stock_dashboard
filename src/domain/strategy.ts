@@ -28,6 +28,15 @@ export interface StrategyConfig {
     mdd20: number;
     mdd30: number;
   };
+  /** 종합계좌 SCHD 안전벨트② (하락장 연쇄 물타기 방지 · 하한 + 구간당 1회 분할캡) */
+  schdSeatbelt: {
+    /** 종합계좌 SCHD 최소 보유 하한 (전체 자산 대비 %, 기본 15%) */
+    minFloorPct: number;
+    /** MDD -20% 구간 종합 SCHD→QLD 1회 최대 전환 한도 (전체 자산 대비 %p, 기본 3%) */
+    mdd20MaxStepPct: number;
+    /** MDD -30% 구간 종합 SCHD→QLD 1회 최대 전환 한도 (전체 자산 대비 %p, 기본 4%) */
+    mdd30MaxStepPct: number;
+  };
   /** 기준 지수 코드 (기본: IDX:COMP 나스닥 종합) */
   benchmark: 'IDX:COMP';
   /** 나스닥 종합(IDX:COMP) 역대 최고점 (자동 갱신 · MDD 계산 기준) */
@@ -62,6 +71,8 @@ export interface StrategyConfig {
   doneMilestones: string[];
   /** 종합계좌 고차익 정리 대상(TSLA 등) 보유 이력 — 매도 완료 감지 시 해당 연도 250만 공제 자동 완료 처리 */
   hadGeneralGainCleanup?: boolean;
+  /** MDD -20/-30% 진입 시점의 종합 SCHD 기준 수량 — 계좌 업데이트로 수량 감소(>=3%) 감지 시 1회 분할 전환 자동 완료 */
+  mddSchdBaseline?: { key: string; schdQty: number };
 }
 
 export const STRATEGY_KEY = 'stock-dashboard:strategy:v1';
@@ -87,6 +98,11 @@ export function defaultStrategyConfig(): StrategyConfig {
       mdd10: 50,
       mdd20: 55,
       mdd30: 60,
+    },
+    schdSeatbelt: {
+      minFloorPct: 15,
+      mdd20MaxStepPct: 3,
+      mdd30MaxStepPct: 4,
     },
     benchmark: 'IDX:COMP',
     ndxAth: DEFAULT_COMP_ATH,
@@ -118,6 +134,7 @@ export function normalizeStrategyConfig(raw: unknown): StrategyConfig {
   const r = raw as Record<string, unknown>;
   const t = (r.targets ?? {}) as Record<string, unknown>;
   const b = (r.bands ?? {}) as Record<string, unknown>;
+  const sb = (r.schdSeatbelt ?? {}) as Record<string, unknown>;
   const ad = (r.annualDeposits ?? {}) as Record<string, unknown>;
   const base2x = numOr(b.base, numOr(t.nasdaq2x, d.bands.base, 0, 100), 0, 100);
   // 예전 IDX:NDX 기준 기본값(25000 / 28000)으로 저장돼 있던 설정은 IDX:COMP 사상 최고치(27,722.75)로 자동 전환
@@ -141,6 +158,11 @@ export function normalizeStrategyConfig(raw: unknown): StrategyConfig {
       mdd20: numOr(b.mdd20, d.bands.mdd20, 0, 100),
       mdd30: numOr(b.mdd30, d.bands.mdd30, 0, 100),
     },
+    schdSeatbelt: {
+      minFloorPct: numOr(sb.minFloorPct, d.schdSeatbelt.minFloorPct, 0, 40),
+      mdd20MaxStepPct: numOr(sb.mdd20MaxStepPct, d.schdSeatbelt.mdd20MaxStepPct, 0, 20),
+      mdd30MaxStepPct: numOr(sb.mdd30MaxStepPct, d.schdSeatbelt.mdd30MaxStepPct, 0, 20),
+    },
     benchmark: 'IDX:COMP',
     ndxAth: migratedAth,
     athDate,
@@ -160,6 +182,18 @@ export function normalizeStrategyConfig(raw: unknown): StrategyConfig {
     taxFreeUsedYear: Math.round(numOr(r.taxFreeUsedYear, d.taxFreeUsedYear, 2020, 2100)),
     doneMilestones: Array.isArray(r.doneMilestones) ? r.doneMilestones.filter((x): x is string => typeof x === 'string') : [],
     ...(r.hadGeneralGainCleanup ? { hadGeneralGainCleanup: true } : {}),
+    ...(r.mddSchdBaseline &&
+    typeof r.mddSchdBaseline === 'object' &&
+    typeof (r.mddSchdBaseline as Record<string, unknown>).key === 'string' &&
+    Number.isFinite(Number((r.mddSchdBaseline as Record<string, unknown>).schdQty)) &&
+    Number((r.mddSchdBaseline as Record<string, unknown>).schdQty) > 0
+      ? {
+          mddSchdBaseline: {
+            key: String((r.mddSchdBaseline as Record<string, unknown>).key),
+            schdQty: Number((r.mddSchdBaseline as Record<string, unknown>).schdQty),
+          },
+        }
+      : {}),
   };
 }
 
@@ -324,9 +358,30 @@ export function evaluateRegime(cfg: StrategyConfig, liveNdxPrice?: number | null
     { id: 'ath20', label: '신고가 +20% 돌파', triggerPct: 20, basePrice: breakoutBase, target2xPct: cfg.bands.ath20, action: '과열 2배 축소 → ISA TIGER 미국배당다우존스(SCHD) 우선 · 충족 후 나스닥1배' },
     { id: 'ath10', label: '신고가 +10% 돌파', triggerPct: 10, basePrice: breakoutBase, target2xPct: cfg.bands.ath10, action: '과열 2배 축소(ISA 배당다우존스/나스닥1배) · 축소 후 새 고점 대비 -10%까지 쿨다운' },
     { id: 'base', label: '평시 (고점 ~ -9.9%)', triggerPct: 0, basePrice: ath, target2xPct: cfg.bands.base, action: '-5% 노이즈 무시 · 유지 (배당·신규입금으로만 부족 비중 보정)' },
-    { id: 'mdd10', label: 'MDD -10% 도달', triggerPct: -10, basePrice: ath, target2xPct: cfg.bands.mdd10, action: 'ISA 대기(나스닥1배 → 배당다우존스) → 2배 스위칭 우선 (세금 0원)' },
-    { id: 'mdd20', label: 'MDD -20% 도달', triggerPct: -20, basePrice: ath, target2xPct: cfg.bands.mdd20, action: 'ISA 대기분 소진 후 종합 SCHD/여력 자금 → QLD 확대' },
-    { id: 'mdd30', label: 'MDD -30% (상한선)', triggerPct: -30, basePrice: ath, target2xPct: cfg.bands.mdd30, action: '최대 상한선(Hard Cap) 도달 · 추가 레버리지 증액 금지' },
+    {
+      id: 'mdd10',
+      label: 'MDD -10% 도달',
+      triggerPct: -10,
+      basePrice: ath,
+      target2xPct: cfg.bands.mdd10,
+      action: 'ISA 대기(나스닥1배 → 배당다우존스) → 2배 스위칭 (세금 0원 · 종합 SCHD 무매도)',
+    },
+    {
+      id: 'mdd20',
+      label: 'MDD -20% 도달',
+      triggerPct: -20,
+      basePrice: ath,
+      target2xPct: cfg.bands.mdd20,
+      action: `ISA 대기분 소진 후 종합 SCHD→QLD 1회 최대 +${cfg.schdSeatbelt.mdd20MaxStepPct}%p (하한 ${cfg.schdSeatbelt.minFloorPct}% 유지)`,
+    },
+    {
+      id: 'mdd30',
+      label: 'MDD -30% (상한선)',
+      triggerPct: -30,
+      basePrice: ath,
+      target2xPct: cfg.bands.mdd30,
+      action: `최대 상한선 · 종합 SCHD→QLD 1회 최대 +${cfg.schdSeatbelt.mdd30MaxStepPct}%p (하한 ${cfg.schdSeatbelt.minFloorPct}% 사수 · 추가 증액 금지)`,
+    },
   ];
 
   const activeDef = bandDefs.find((b) => b.id === id)!;
@@ -433,6 +488,8 @@ export interface ChecklistItem {
   syncBreakoutOnCheck?: boolean;
   /** ISA 3년 만기 리셋 체크 시 isaStartYear 를 올해로 갱신해 다음 3년/1억 사이클 시작 */
   resetIsaCycleOnCheck?: boolean;
+  /** MDD -20/-30% 체크 시 해당 구간의 종합 SCHD 1회 분할 전환 마일스톤도 함께 잠금 */
+  recordSchdSplitId?: string;
 }
 
 export interface DepositTrack {
@@ -458,6 +515,12 @@ export interface StrategyEvaluation {
   deposits: DepositTrack[];
   year: number;
   month: number;
+  /** 종합계좌 SCHD 총 수량 (안전벨트 1회 분할 전환 자동 감지용) */
+  generalSchdQty: number;
+  /** 현재 MDD -20/-30% 구간의 종합 SCHD 1회 전환 마일스톤 ID */
+  mddSchdSplitId: string | null;
+  /** 안전벨트 적용 후 현재 구간에서 종합 SCHD→QLD로 허용된 1회 전환 금액 */
+  mddSchdAllowedKRW: number;
 }
 
 const BUCKET_META: Record<StrategyBucketId, string> = {
@@ -601,6 +664,46 @@ export function evaluateStrategy(params: {
     : 0;
   const schdNeedForTargetKRW = Math.max(0, (totalKRW * effTargets.dividend) / 100 - bucketMap.get('dividend')!.krw);
   const generalOverflowReduceKRW = Math.max(0, over2xKRW - isa2xTotalKRW);
+
+  // 하락장 확대(MDD) 시 ISA 세금 0원 대기분 + 종합 SCHD 안전벨트② (하한 + 구간당 1회 분할캡) 사전 계산
+  const doneSet = new Set(config.doneMilestones);
+  const inMdd = regime.id === 'mdd10' || regime.id === 'mdd20' || regime.id === 'mdd30';
+  const mddNeed2xKRW = inMdd ? Math.max(0, (totalKRW * regime.target2xPct) / 100 - bucketMap.get('nasdaq2x')!.krw) : 0;
+  const isaAvailFor2xKRW = isaEntry
+    ? isaEntry[1].positions
+        .filter((p) => classifyPosition(p, isaEntry[0]) !== 'nasdaq2x')
+        .reduce((s, p) => s + p.valueKRW, 0) + isaEntry[1].cashKRW
+    : 0;
+  const genEntry = [...byAccount.entries()].find(([name]) => normalizeAccountRole(name) === 'general');
+  const generalSchdPositions = genEntry ? genEntry[1].positions.filter((p) => classifyPosition(p, genEntry[0]) === 'dividend') : [];
+  const generalSchdKRW = generalSchdPositions.reduce((s, p) => s + p.valueKRW, 0);
+  const generalSchdQty = generalSchdPositions.reduce((s, p) => s + p.quantity, 0);
+  const mddRemAfterIsaKRW = Math.max(0, mddNeed2xKRW - isaAvailFor2xKRW);
+  const mddSchdSplitId =
+    regime.id === 'mdd20' || regime.id === 'mdd30' ? `mdd-schd:${Math.round(regime.ndxAth)}:${regime.id}` : null;
+  const mddSchdAlreadyUsed = Boolean(mddSchdSplitId && doneSet.has(mddSchdSplitId));
+  const schdFloorKRW = (totalKRW * config.schdSeatbelt.minFloorPct) / 100;
+  const genSchdAboveFloorKRW = Math.max(0, generalSchdKRW - schdFloorKRW);
+  const mddSchdStepPct =
+    regime.id === 'mdd20'
+      ? config.schdSeatbelt.mdd20MaxStepPct
+      : regime.id === 'mdd30'
+        ? config.schdSeatbelt.mdd30MaxStepPct
+        : 0;
+  const mddSchdAllowedKRW =
+    inMdd && (regime.id === 'mdd20' || regime.id === 'mdd30') && !mddSchdAlreadyUsed && mddRemAfterIsaKRW >= 200_000
+      ? Math.min(mddRemAfterIsaKRW, genSchdAboveFloorKRW, (totalKRW * mddSchdStepPct) / 100)
+      : 0;
+  const mddSchdBlockedReason: 'mdd10' | 'used' | 'floor' | null =
+    !inMdd || mddRemAfterIsaKRW < 200_000
+      ? null
+      : regime.id === 'mdd10'
+        ? 'mdd10'
+        : mddSchdAlreadyUsed
+          ? 'used'
+          : genSchdAboveFloorKRW < 200_000 || mddSchdStepPct <= 0
+            ? 'floor'
+            : null;
 
   // ── 계좌별 실행 액션 플랜 ──
   const roleOrder = { isa: 0, pension1: 1, irp: 2, pension2: 3, general: 4, other: 5 };
@@ -853,17 +956,35 @@ export function evaluateStrategy(params: {
           });
           status = 'action-now';
           statusLabel = '초과분 축소';
+        } else if (mddSchdAllowedKRW >= 200_000) {
+          // 안전벨트②: MDD -20/-30%에서 ISA 버퍼 소진 후 1회 분할캡(+3%p/+4%p) · SCHD 하한(15%) 이내만 QLD 전환
+          actions.push({
+            kind: 'rebalance',
+            code: 'QLD',
+            name: 'SCHD 일부 → QLD 1회 분할 전환 (안전벨트②)',
+            amountKRW: mddSchdAllowedKRW,
+            note: `${regime.label} 1회 한도 최대 ${mddSchdStepPct}%p · 종합 SCHD 하한 ${config.schdSeatbelt.minFloorPct}% 유지 · 추가 물타기 금지`,
+          });
+          status = 'action-now';
+          statusLabel = '1회 분할 확대';
         }
         if (schdKRW > 0) {
+          const schdHoldNote =
+            mddSchdBlockedReason === 'mdd10'
+              ? `안전벨트② 적용 — MDD −10%에서는 종합 SCHD 무매도 (ISA 대기분 · 신규입금만 2배 전환)`
+              : mddSchdBlockedReason === 'used'
+                ? `안전벨트② 적용 — 이번 ${regime.label} 구간 종합 SCHD 1회 전환 완료 (추가 물타기 차단)`
+                : mddSchdBlockedReason === 'floor'
+                  ? `안전벨트② 하한(${config.schdSeatbelt.minFloorPct}%) 도달 — 추가 SCHD 매도 차단 (마지막 방어선 보호)`
+                  : totalSchdPctAll < 25
+                    ? '목표 하한(25%) 미만 — 배당금 · 비정기 입금을 SCHD(또는 ISA 배당다우존스)에 우선 투입'
+                    : '양도세 22% 방지 위해 무매도 유지 · 배당금/입금으로 자연 비중 조절';
           actions.push({
             kind: 'hold',
             code: 'SCHD',
             name: `슈왑 미국 배당주 ETF (배당 합산 ${totalSchdPctAll.toFixed(1)}%)`,
             amountKRW: schdKRW,
-            note:
-              totalSchdPctAll < 25
-                ? '목표 하한(25%) 미만 — 배당금 · 비정기 입금을 SCHD(또는 ISA 배당다우존스)에 우선 투입'
-                : '양도세 22% 방지 위해 무매도 유지 · 배당금/입금으로 자연 비중 조절',
+            note: schdHoldNote,
           });
         }
       } else {
@@ -951,7 +1072,6 @@ export function evaluateStrategy(params: {
   ];
 
   // ── 상황별 동적 실행 체크리스트 (연도·월 · MDD/신고가 · 비율 · 계좌 · 정기입금 · 세제) ──
-  const doneSet = new Set(config.doneMilestones);
   const checklist: ChecklistItem[] = [];
   const pushItem = (raw: Omit<ChecklistItem, 'done'>) => {
     const done = raw.autoDone || doneSet.has(raw.id);
@@ -965,16 +1085,37 @@ export function evaluateStrategy(params: {
   const target2xKRW = (totalKRW * regime.target2xPct) / 100;
   if (regime.id === 'mdd10' || regime.id === 'mdd20' || regime.id === 'mdd30') {
     const needKRW = Math.max(0, target2xKRW - current2xKRW);
-    const autoDone = nasdaq2xPct >= regime.target2xPct - 1.5;
+    const isaUseKRW = Math.min(needKRW, isaAvailFor2xKRW);
+    const actionableKRW = isaUseKRW + mddSchdAllowedKRW;
+    const reachedTarget = nasdaq2xPct >= regime.target2xPct - 1.5;
+    const seatbeltCapped = !reachedTarget && actionableKRW < 200_000 && mddSchdBlockedReason !== null;
+    const autoDone = reachedTarget || seatbeltCapped;
+    const routeParts = [
+      isaUseKRW >= 200_000 ? `ISA 대기분 → 2배 +${fmtMan(isaUseKRW)} (세금 0원)` : '',
+      mddSchdAllowedKRW >= 200_000
+        ? `종합 SCHD→QLD 1회 분할 +${fmtMan(mddSchdAllowedKRW)} (한도 ${mddSchdStepPct}%p · 하한 ${config.schdSeatbelt.minFloorPct}%)`
+        : '',
+    ].filter(Boolean);
+    const seatbeltDetail =
+      mddSchdBlockedReason === 'mdd10'
+        ? 'ISA 대기분 소진 완료 · 안전벨트②(MDD −10% 종합 SCHD 무매도) 적용 중 — 신규 입금 시에만 2배 보강'
+        : mddSchdBlockedReason === 'used'
+          ? `이번 ${regime.label} 구간 종합 SCHD 1회 분할 전환 완료 · 안전벨트②로 추가 물타기 차단`
+          : mddSchdBlockedReason === 'floor'
+            ? `종합 SCHD 최소 하한(${config.schdSeatbelt.minFloorPct}%) 도달 · 안전벨트②로 추가 매도 차단`
+            : '';
     pushItem({
       id: `mdd:${Math.round(regime.ndxAth)}:${regime.id}`,
       urgency: 'now',
       category: 'mdd',
-      badge: regime.label,
+      badge: seatbeltCapped ? '안전벨트 잠금' : regime.label,
       title: `${regime.label} — 나스닥 2배 비중 ${regime.target2xPct}%로 확대`,
-      detail: `${regime.actionText} · 현재 ${nasdaq2xPct.toFixed(1)}% → 목표 ${regime.target2xPct}%${needKRW >= 100_000 ? ` (+${fmtMan(needKRW)})` : ''}`,
-      amountKRW: needKRW >= 100_000 ? needKRW : undefined,
+      detail: seatbeltCapped
+        ? `${seatbeltDetail} (현재 2배 ${nasdaq2xPct.toFixed(1)}%)`
+        : `${routeParts.join(' · ') || regime.actionText} · 현재 ${nasdaq2xPct.toFixed(1)}% → 목표 ${regime.target2xPct}%`,
+      amountKRW: !autoDone && actionableKRW >= 100_000 ? actionableKRW : undefined,
       autoDone,
+      ...(mddSchdAllowedKRW >= 200_000 && mddSchdSplitId ? { recordSchdSplitId: mddSchdSplitId } : {}),
     });
   } else if (regime.id === 'ath10' || regime.id === 'ath20') {
     const excessKRW = Math.max(0, current2xKRW - target2xKRW);
@@ -1204,6 +1345,9 @@ export function evaluateStrategy(params: {
     deposits: depositTracks,
     year,
     month,
+    generalSchdQty,
+    mddSchdSplitId,
+    mddSchdAllowedKRW,
   };
 }
 
@@ -1221,8 +1365,9 @@ export function reconcileStrategyState(
   const doneSet = new Set(cfg.doneMilestones);
 
   // 1) 과열 축소(ath10/ath20) 또는 MDD 확대(mdd10/20/30)가 실제 계좌 비중으로 이미 충족되었으면 자동 체크 + 상태 동기화
+  //    (단, 안전벨트 잠금으로만 대기 중인 MDD 항목은 새 ISA 현금 유입 시 다시 안내할 수 있도록 영구 고정하지 않음)
   for (const item of ev.checklist) {
-    if (!item.autoDone) continue;
+    if (!item.autoDone || item.badge === '안전벨트 잠금') continue;
     if (item.category === 'mdd' && !doneSet.has(item.id)) {
       doneSet.add(item.id);
       changed = true;
@@ -1230,6 +1375,25 @@ export function reconcileStrategyState(
         next = { ...next, ndxAth: ev.regime.ndxAth, breakoutBase: ev.regime.ndxAth, cooldown: true };
       }
     }
+  }
+
+  // 1-b) 안전벨트②: MDD -20/-30%에서 종합 SCHD 1회 분할 전환이 계좌 수량 감소(>=3%)로 감지되면 자동 잠금
+  const splitId = ev.mddSchdSplitId;
+  if (splitId && !doneSet.has(splitId) && ev.mddSchdAllowedKRW >= 200_000 && ev.generalSchdQty > 0) {
+    const base = next.mddSchdBaseline;
+    if (!base || base.key !== splitId) {
+      next = { ...next, mddSchdBaseline: { key: splitId, schdQty: ev.generalSchdQty } };
+      changed = true;
+    } else if (ev.generalSchdQty <= base.schdQty * 0.97) {
+      doneSet.add(splitId);
+      const { mddSchdBaseline: _cleared, ...rest } = next;
+      next = rest;
+      changed = true;
+    }
+  } else if (next.mddSchdBaseline && (!splitId || doneSet.has(splitId))) {
+    const { mddSchdBaseline: _cleared, ...rest } = next;
+    next = rest;
+    changed = true;
   }
 
   // 2) 종합계좌 고차익 정리 종목(TSLA 등, 차익 >= 250만) 보유 → 매도 완료 시 해당 연도 250만 공제 자동 완료 처리

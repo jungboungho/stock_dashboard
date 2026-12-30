@@ -74,7 +74,7 @@ export function renderStrategyPane(
     const badgeCls = c.done ? 'ok' : c.urgency === 'now' ? 'now' : 'scheduled';
     const badgeText = c.autoDone ? '자동 완료' : c.badge;
     return `<label class="st-check ${toneCls}">
-      <input type="checkbox" data-mile="${escapeHtml(c.id)}" ${c.syncBreakoutOnCheck ? 'data-sync-breakout="1"' : ''} ${c.resetIsaCycleOnCheck ? 'data-reset-isa="1"' : ''} ${c.done ? 'checked' : ''} ${c.autoDone ? 'disabled' : ''} />
+      <input type="checkbox" data-mile="${escapeHtml(c.id)}" ${c.syncBreakoutOnCheck ? 'data-sync-breakout="1"' : ''} ${c.resetIsaCycleOnCheck ? 'data-reset-isa="1"' : ''} ${c.recordSchdSplitId ? `data-schd-split="${escapeHtml(c.recordSchdSplitId)}"` : ''} ${c.done ? 'checked' : ''} ${c.autoDone ? 'disabled' : ''} />
       <div class="st-check-body">
         <div class="st-check-head">
           <span class="st-badge ${badgeCls}">${escapeHtml(badgeText)}</span>
@@ -263,6 +263,7 @@ export function renderStrategyPane(
       </div>
       ${nextTriggersHtml}
       ${r.cooldownActive ? '<p class="st-cooldown-note">쿨다운 ON — 직전 축소 이후 새 고점 대비 −10% 하락 전까지 2배 재확대를 보류합니다.</p>' : ''}
+      <p class="hint">안전벨트② 적용 — 종합 SCHD 최소 하한 <b>${cfg.schdSeatbelt.minFloorPct}%</b> · MDD −10% 종합 SCHD 무매도 · −20% 1회 최대 <b>+${cfg.schdSeatbelt.mdd20MaxStepPct}%p</b> · −30% 1회 최대 <b>+${cfg.schdSeatbelt.mdd30MaxStepPct}%p</b></p>
       <div class="table-wrap">
         <table class="data st-band-table">
           <thead><tr><th>구간</th><th>나스닥 기준선</th><th>목표 2배</th><th class="left">실행 규칙</th></tr></thead>
@@ -328,6 +329,12 @@ export function renderStrategyPane(
       next.isaStartYear = ev.year;
       delete next.isaStartDate;
     }
+    // MDD -20/-30% 체크 시 해당 구간의 종합 SCHD 1회 분할 전환 마일스톤도 함께 잠금 (추가 물타기 방지)
+    if (box.checked && box.dataset.schdSplit) {
+      set.add(box.dataset.schdSplit);
+      next.doneMilestones = [...set];
+      delete next.mddSchdBaseline;
+    }
     hooks.onConfigChange(next);
   };
 }
@@ -383,6 +390,33 @@ function openBandsDialog(cfg: StrategyConfig, liveNdx: number | null, save: (nex
       { name: 'mdd10', label: 'MDD −10% 도달 시 목표 2배 (%)', type: 'number', step: '1', value: cfg.bands.mdd10, required: true },
       { name: 'mdd20', label: 'MDD −20% 도달 시 목표 2배 (%)', type: 'number', step: '1', value: cfg.bands.mdd20, required: true },
       { name: 'mdd30', label: 'MDD −30% (상한선) 목표 2배 (%)', type: 'number', step: '1', value: cfg.bands.mdd30, required: true },
+      {
+        name: 'schdFloor',
+        label: '안전벨트② — 종합 SCHD 최소 하한 (%)',
+        type: 'number',
+        step: '1',
+        value: cfg.schdSeatbelt.minFloorPct,
+        required: true,
+        hint: '폭락장에서도 전체 자산 대비 이 비율 아래로는 종합 SCHD를 매도하지 않습니다 (기본 15%)',
+      },
+      {
+        name: 'mdd20Step',
+        label: '안전벨트② — MDD −20% 1회 최대 전환 (%p)',
+        type: 'number',
+        step: '0.5',
+        value: cfg.schdSeatbelt.mdd20MaxStepPct,
+        required: true,
+        hint: 'ISA 대기분 소진 후 MDD −20% 구간당 종합 SCHD→QLD 1회 최대 전환 한도 (기본 3%p)',
+      },
+      {
+        name: 'mdd30Step',
+        label: '안전벨트② — MDD −30% 1회 최대 전환 (%p)',
+        type: 'number',
+        step: '0.5',
+        value: cfg.schdSeatbelt.mdd30MaxStepPct,
+        required: true,
+        hint: 'ISA 대기분 소진 후 MDD −30% 구간당 종합 SCHD→QLD 1회 최대 전환 한도 (기본 4%p)',
+      },
     ],
     onSubmit: (v) => {
       const ndxAth = parseNumber(v.ndxAth);
@@ -394,6 +428,9 @@ function openBandsDialog(cfg: StrategyConfig, liveNdx: number | null, save: (nex
       const mdd10 = parseNumber(v.mdd10) ?? cfg.bands.mdd10;
       const mdd20 = parseNumber(v.mdd20) ?? cfg.bands.mdd20;
       const mdd30 = parseNumber(v.mdd30) ?? cfg.bands.mdd30;
+      const minFloorPct = parseNumber(v.schdFloor) ?? cfg.schdSeatbelt.minFloorPct;
+      const mdd20MaxStepPct = parseNumber(v.mdd20Step) ?? cfg.schdSeatbelt.mdd20MaxStepPct;
+      const mdd30MaxStepPct = parseNumber(v.mdd30Step) ?? cfg.schdSeatbelt.mdd30MaxStepPct;
       const diff = base - cfg.targets.nasdaq2x;
       save(
         normalizeStrategyConfig({
@@ -403,6 +440,7 @@ function openBandsDialog(cfg: StrategyConfig, liveNdx: number | null, save: (nex
           ndxCurrent,
           targets: { ...cfg.targets, nasdaq2x: base, dividend: Math.max(0, Math.round((cfg.targets.dividend - diff) * 10) / 10) },
           bands: { ath20, ath10, base, mdd10, mdd20, mdd30 },
+          schdSeatbelt: { minFloorPct, mdd20MaxStepPct, mdd30MaxStepPct },
         }),
       );
     },

@@ -395,4 +395,99 @@ describe('계좌별 실행 액션 및 정기입금 평가 (evaluateStrategy)', (
     expect(matured.config.doneMilestones).toContain('isa-reset:2024');
     expect(strategyFromText(strategyToText(matured.config))).toEqual(matured.config);
   });
+
+  it('안전벨트②: MDD −10% 종합 SCHD 무매도 · −20%(+3%p)/−30%(+4%p) 1회 분할캡 · 하한 15% · 수량 감소 자동 잠금', () => {
+    const cfg0 = { ...defaultStrategyConfig(), ndxAth: 27_723, breakoutBase: 27_723 };
+    const basePositions = [
+      pos('ISA', '418660', 'TIGER 미국나스닥100레버리지(합성)', 80_000_000),
+      pos('종합', 'QLD', '프로셰어즈 QQQ 2배 ETF', 80_000_000), // 총 2배 1.6억 = 40%
+      { ...pos('종합', 'SCHD', '슈왑 미국 배당주 ETF', 120_000_000), quantity: 2000 }, // 30%
+      pos('연금1', '381170', 'TIGER 미국테크TOP10 INDXX', 100_000_000),
+      pos('IRP', '442570', 'RISE TDF2050액티브 적격', 20_000_000),
+    ];
+    const accNames = { ISA: 'ISA', 종합: '종합', 연금1: '연금1', IRP: 'IRP' };
+
+    // 1) MDD -10% (목표 2배 50%, 현재 40%, ISA 대기분 0원) → 종합 SCHD 무매도, 안전벨트 잠금
+    const ev10 = evaluateStrategy({
+      positions: basePositions,
+      cashByAccount: {},
+      accountNames: accNames,
+      asOf: '2027-05-10',
+      config: cfg0,
+      liveNdxPrice: 24_900, // -10.18%
+    });
+    expect(ev10.regime.id).toBe('mdd10');
+    expect(ev10.mddSchdAllowedKRW).toBe(0);
+    expect(ev10.checklist.find((c) => c.id === 'mdd:27723:mdd10')).toMatchObject({ badge: '안전벨트 잠금', autoDone: true });
+    // 안전벨트 잠금은 영구 doneMilestones에 고정하지 않으므로, 추후 ISA 현금 유입 시 다시 안내됨
+    const rec10 = reconcileStrategyState(cfg0, ev10);
+    expect(rec10.config.doneMilestones).not.toContain('mdd:27723:mdd10');
+    const ev10WithIsaCash = evaluateStrategy({
+      positions: basePositions,
+      cashByAccount: { ISA: 20_000_000 },
+      accountNames: accNames,
+      asOf: '2027-05-11',
+      config: rec10.config,
+      liveNdxPrice: 24_900,
+    });
+    expect(ev10WithIsaCash.checklist.find((c) => c.id === 'mdd:27723:mdd10')).toMatchObject({ autoDone: false, done: false });
+
+    // 2) MDD -20% (목표 2배 55%, 현재 40%, 부족 15%p=6,000만) → 1회 분할캡 +3%p(1,200만)만 허용
+    const ev20 = evaluateStrategy({
+      positions: basePositions,
+      cashByAccount: {},
+      accountNames: accNames,
+      asOf: '2027-06-01',
+      config: cfg0,
+      liveNdxPrice: 22_000, // -20.6%
+    });
+    expect(ev20.regime.id).toBe('mdd20');
+    expect(ev20.mddSchdAllowedKRW).toBe(12_000_000); // 4억 * 3%
+    expect(ev20.accountPlans.find((a) => a.account === '종합')?.actions.some((x) => x.kind === 'rebalance' && x.code === 'QLD')).toBe(true);
+
+    // 2-b) 첫 진입 시 기준 수량(2000주) 기록 → 계좌 업데이트로 SCHD 200주 매도(1800주) 시 1회 분할 자동 잠금!
+    const rec20Entry = reconcileStrategyState(cfg0, ev20);
+    expect(rec20Entry.config.mddSchdBaseline).toEqual({ key: 'mdd-schd:27723:mdd20', schdQty: 2000 });
+    expect(strategyFromText(strategyToText(rec20Entry.config))).toEqual(rec20Entry.config);
+
+    const afterSplitPos = basePositions.map((p) =>
+      p.code === 'SCHD' ? { ...p, quantity: 1800, valueKRW: 108_000_000 } : p.code === 'QLD' ? { ...p, valueKRW: 92_000_000 } : p,
+    );
+    const ev20After = evaluateStrategy({
+      positions: afterSplitPos,
+      cashByAccount: {},
+      accountNames: accNames,
+      asOf: '2027-06-02',
+      config: rec20Entry.config,
+      liveNdxPrice: 21_500,
+    });
+    const rec20Locked = reconcileStrategyState(rec20Entry.config, ev20After);
+    expect(rec20Locked.config.doneMilestones).toContain('mdd-schd:27723:mdd20');
+    expect(rec20Locked.config.mddSchdBaseline).toBeUndefined();
+    const ev20Locked = evaluateStrategy({
+      positions: afterSplitPos,
+      cashByAccount: {},
+      accountNames: accNames,
+      asOf: '2027-06-03',
+      config: rec20Locked.config,
+      liveNdxPrice: 21_000,
+    });
+    expect(ev20Locked.mddSchdAllowedKRW).toBe(0);
+    expect(ev20Locked.checklist.find((c) => c.id === 'mdd:27723:mdd20')).toMatchObject({ badge: '안전벨트 잠금', autoDone: true });
+
+    // 3) MDD -30%에서 종합 SCHD가 이미 16%(6,400만 / 4억) → 하한 15%(6,000만)까지 남은 1%p(400만)만 허용
+    const nearFloorPos = basePositions.map((p) =>
+      p.code === 'SCHD' ? { ...p, quantity: 1000, valueKRW: 64_000_000 } : p.code === '381170' ? { ...p, valueKRW: 156_000_000 } : p,
+    );
+    const ev30 = evaluateStrategy({
+      positions: nearFloorPos,
+      cashByAccount: {},
+      accountNames: accNames,
+      asOf: '2027-07-01',
+      config: rec20Locked.config,
+      liveNdxPrice: 19_000, // -31.5%
+    });
+    expect(ev30.regime.id).toBe('mdd30');
+    expect(ev30.mddSchdAllowedKRW).toBe(4_000_000); // 4억 * 4%=1,600만보다 하한 여유분 400만이 더 작으므로 400만 캡
+  });
 });
